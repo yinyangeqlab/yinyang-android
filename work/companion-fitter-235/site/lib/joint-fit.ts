@@ -16,9 +16,9 @@ type Kind = 0 | 1 | -1;
 type Section = { center: number; gain: number; logQ: number; kind: Kind };
 type Candidate = { sections: Section[]; cost: number };
 
-function dot(a: ArrayLike<number>, b: ArrayLike<number>) {
+function dot(a: Float64Array, b: Float64Array, length = a.length) {
   let total = 0;
-  for (let k = 0; k < a.length; k++) total += a[k] * b[k];
+  for (let k = 0; k < length; k++) total += a[k] * b[k];
   return total;
 }
 function mean(values: Float64Array) {
@@ -61,20 +61,23 @@ function evaluate(sections: Section[], grid: Float64Array, desired: Float64Array
   sections.forEach((value, i) => section(value, grid, response, columns?.slice(i * 3, i * 3 + 3)));
   const residual = response.map((value, i) => value - desired[i]);
   const offset = mean(residual);
-  // The second half penalizes combined boost above 6 dB without enforcing an artificial hard ceiling.
   const error = new Float64Array(grid.length * 2);
+  const activePeaks: number[] = [];
   for (let i = 0; i < grid.length; i++) {
     error[i] = weights[i] * (residual[i] - offset);
-    error[grid.length + i] = 2 * Math.max(0, response[i] - PEAK_CAP);
-  }
-  if (columns) for (const column of columns) {
-    const offset = mean(column.subarray(0, grid.length));
-    for (let i = 0; i < grid.length; i++) {
-      column[grid.length + i] = response[i] > PEAK_CAP ? 2 * column[i] : 0;
-      column[i] = weights[i] * (column[i] - offset);
+    if (response[i] > PEAK_CAP) {
+      error[grid.length + activePeaks.length] = 2 * (response[i] - PEAK_CAP);
+      activePeaks.push(i);
     }
   }
-  return { error, response, cost: dot(error, error) };
+  // Inactive peak penalties are zero. Keeping the active rows in frequency order preserves the sums.
+  const rows = grid.length + activePeaks.length;
+  if (columns) for (const column of columns) {
+    const offset = mean(column.subarray(0, grid.length));
+    for (let i = 0; i < activePeaks.length; i++) column[grid.length + i] = 2 * column[activePeaks[i]];
+    for (let i = 0; i < grid.length; i++) column[i] = weights[i] * (column[i] - offset);
+  }
+  return { error, rows, cost: dot(error, error, rows) };
 }
 
 function dictionary(grid: Float64Array, weights: number[]) {
@@ -145,8 +148,8 @@ function refine(initial: Section[], grid: Float64Array, desired: Float64Array, w
   const normal = new Float64Array(size * size);
   let current = evaluate(sections, grid, desired, weights, columns);
   for (let iteration = 0; iteration < 105; iteration++) {
-    const gradient = Float64Array.from(columns, column => dot(column, current.error));
-    for (let i = 0; i < size; i++) for (let j = 0; j <= i; j++) normal[i * size + j] = dot(columns[i], columns[j]);
+    const gradient = Float64Array.from(columns, column => dot(column, current.error, current.rows));
+    for (let i = 0; i < size; i++) for (let j = 0; j <= i; j++) normal[i * size + j] = dot(columns[i], columns[j], current.rows);
     const values = sections.flatMap(value => [value.center, value.gain, value.logQ]);
     const locked = values.map((value, i) => value <= low[i] + 1e-9 && gradient[i] > 0 || value >= high[i] - 1e-9 && gradient[i] < 0);
     let accepted = false;
@@ -172,9 +175,14 @@ function refine(initial: Section[], grid: Float64Array, desired: Float64Array, w
   return { sections, cost: current.cost };
 }
 
-let prepared: { rate: number; grid: Float64Array; shapes: Map<number[], ReturnType<typeof dictionary>> } | undefined;
+let prepared: {
+  rate: number;
+  grid: Float64Array;
+  shapes: Map<number[], ReturnType<typeof dictionary>>;
+  continuation?: { desired: Float64Array; candidates: Map<number, Candidate> };
+} | undefined;
 
-export function fitJointEq(raw: Point[], target: Point[], rate: number, bandLimit: FitBands = 20): PeqFilter[] {
+function solverContext(raw: Point[], target: Point[], rate: number, bandLimit: FitBands) {
   if (!prepared || prepared.rate !== rate) {
     const grid = Float64Array.from(fitGrid, hz => Math.log(Math.tan(Math.PI * hz / rate)));
     prepared = { rate, grid, shapes: new Map() };
@@ -187,17 +195,44 @@ export function fitJointEq(raw: Point[], target: Point[], rate: number, bandLimi
     prepared.shapes.set(weights, shapes);
   }
   const desired = Float64Array.from(fitGrid, hz => at(target, hz) - at(raw, hz));
+  return { prepared, grid, weights, shapes, desired };
+}
+
+function jointSolution(raw: Point[], target: Point[], rate: number, bandLimit: FitBands) {
+  const { prepared, grid, weights, shapes, desired } = solverContext(raw, target, rate, bandLimit);
+  let candidates: Map<number, Candidate> | undefined;
+  if (weights === defaultWeights) {
+    // The 15-, 20-, and 30-band fits run the same search through their shared band limits.
+    const previous = prepared.continuation;
+    if (!previous || !desired.every((value, index) => value === previous.desired[index])) {
+      prepared.continuation = { desired, candidates: new Map() };
+    }
+    candidates = prepared.continuation!.candidates;
+  }
   let best: Candidate = { sections: [], cost: Infinity };
   for (let bands = 10; bands <= bandLimit; bands += 5) {
-    const layouts = [seed(best.sections, bands, grid, desired, shapes, weights, true), seed([], bands, grid, desired, shapes, weights, false)];
-    if (best.sections.length) layouts.push(seed([], bands, grid, desired, shapes, weights, true));
-    best = layouts.map(layout => refine(layout, grid, desired, weights)).reduce((a, b) => a.cost <= b.cost ? a : b);
+    const cached = candidates?.get(bands);
+    if (cached) best = cached;
+    else {
+      const layouts = [seed(best.sections, bands, grid, desired, shapes, weights, true), seed([], bands, grid, desired, shapes, weights, false)];
+      if (best.sections.length) layouts.push(seed([], bands, grid, desired, shapes, weights, true));
+      best = layouts.map(layout => refine(layout, grid, desired, weights)).reduce((a, b) => a.cost <= b.cost ? a : b);
+      candidates?.set(bands, best);
+    }
   }
+  return { best, grid, desired, weights };
+}
+
+function toFilters(candidate: Candidate, rate: number): PeqFilter[] {
   const names = { 0: "PK", 1: "LSC", [-1]: "HSC" } as const;
-  return best.sections.map(value => ({
+  return candidate.sections.map(value => ({
     type: names[value.kind],
     hz: clamp(rate / Math.PI * Math.atan(Math.exp(value.center)), 20, 20_000),
     gain: value.gain,
     q: Math.exp(value.logQ),
   })).sort((a, b) => a.hz - b.hz);
+}
+
+export function fitJointEq(raw: Point[], target: Point[], rate: number, bandLimit: FitBands = 20): PeqFilter[] {
+  return toFilters(jointSolution(raw, target, rate, bandLimit).best, rate);
 }
