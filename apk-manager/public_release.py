@@ -79,9 +79,8 @@ def manifest(source, app_id, destination):
         queries.clear()
         ET.SubElement(queries, "package", {ANDROID + "name": COMPANION})
         ET.SubElement(queries, "package", {ANDROID + "name": PHONE_EQ})
-        root.remove(next(node for node in root.findall("uses-permission")
-                         if node.get(ANDROID + "name") == "android.permission.REQUEST_INSTALL_PACKAGES"))
-        app.remove(app.find("provider"))
+        provider = app.find("provider")
+        provider.set(ANDROID + "authorities", MANAGER + ".files")
     tree.write(destination, encoding="utf-8", xml_declaration=True)
     return original, app.get(ANDROID + "label")
 
@@ -115,7 +114,7 @@ def build_apk(app, key, password, pin, output):
                              launcherLabel=application_label(PHONE_EQ_MANIFEST), minSdk=33))
             (work / "assets/release-feed.json").write_text(json.dumps(dict(public=True, endpoint=ENDPOINT, apps=pins)))
         if app_id == MANAGER:
-            code, version = "30", "1.6.8"
+            code, version = "32", "1.6.10"
         else:
             versions = re.search(r"--version-code (\d+) --version-name ([\d.]+)", (source / "build.sh").read_text())
             code, version = versions.groups()
@@ -135,11 +134,12 @@ def build_apk(app, key, password, pin, output):
             *([source / "channel/public/UpdateChannel.java"] if app_id == MANAGER else []), *work.glob("java/**/R.java"))
         run("jar", "cf", "code.jar", "-C", "classes", ".")
         if app_id == MANAGER:
-            # Remove the unused private-edition installer and APK staging code.
+            # Keep the components named by the manifest and strip private delivery code.
             (work / "keep.pro").write_text(
                 "-dontobfuscate\n"
                 f"-keep class {original}.MainActivity {{ public <init>(); public <methods>; protected <methods>; }}\n"
                 f"-keep class {original}.Checks {{ public <init>(); public <methods>; }}\n"
+                f"-keep class {original}.Apks {{ public <init>(); public <methods>; }}\n"
             )
             run("java", "-cp", tools / "lib/d8.jar", "com.android.tools.r8.R8",
                 "--lib", platform, "--min-api", str(minimum), "--output", "dex",
@@ -161,7 +161,7 @@ def build_apk(app, key, password, pin, output):
         if app_id == MANAGER:
             expected_permissions = {
                 "android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE",
-                "android.permission.POST_NOTIFICATIONS",
+                "android.permission.POST_NOTIFICATIONS", "android.permission.REQUEST_INSTALL_PACKAGES",
             }
             if set(re.findall(r"uses-permission: name='([^']+)'", info)) != expected_permissions:
                 raise ValueError("Unexpected public Manager permissions")
@@ -174,10 +174,8 @@ def build_apk(app, key, password, pin, output):
                 raise ValueError("Unexpected public channel configuration")
             if app_id == MANAGER:
                 code_bytes = apk.read("classes.dex")
-                for symbol in (b"ApkPatch;", b"/Apks;", b"canRequestPackageInstalls",
-                               b"MANAGE_UNKNOWN_APP_SOURCES"):
-                    if symbol in code_bytes:
-                        raise ValueError("Private APK delivery code remains in the public Manager")
+                if b"ApkPatch;" in code_bytes:
+                    raise ValueError("Private APK delivery code remains in the public Manager")
                 forbidden = ["tailscale", ".ts.net", "org.sharur.remote", "dev.alacarte.remote",
                              "pairing.json", "private-feed.json", "bearer ", "BEGIN PRIVATE KEY"]
                 personal = ROOT / "state/pairing.json"

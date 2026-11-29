@@ -86,21 +86,22 @@ public final class MainActivity extends Activity {
             LinearLayout actions = new LinearLayout(this);
             actions.addView(refresh, new LinearLayout.LayoutParams(0, -2, 1));
             updateAll = new Button(this);
-            updateAll.setText("Update all");
+            updateAll.setText("Save updates");
             updateAll.setAllCaps(false);
             updateAll.setEnabled(false);
             actions.addView(updateAll, new LinearLayout.LayoutParams(0, -2, 1));
             page.addView(actions);
+            page.addView(label("Save verified APK keeps the installer in Downloads or the folder you choose. "
+                + "Install update… opens Android’s installer.", 14, MUTED, false));
         }
         rows = new LinearLayout(this);
         rows.setOrientation(LinearLayout.VERTICAL);
         page.addView(rows);
         if (!UpdateChannel.PRIVATE) {
             TextView installNote = label(
-                "To reduce the risk of Google Play Protect flagging App Manager as unsafe, "
-                + "we leave installation to Android Files. Tap Install… to open the folder, "
-                + "then tap the verified APK to start Android’s installer. "
-                + "Play Protect may still ask to scan the APK. Thanks for understanding.",
+                "App Manager checks each APK’s checksum, app ID, build number, "
+                    + "and Yin Yang EQ Lab signature. Android asks you to confirm each install. "
+                    + "Play Protect may scan the app.",
                 14, MUTED, false);
             installNote.setPadding(0, dp(16), 0, 0);
             page.addView(installNote);
@@ -235,7 +236,7 @@ public final class MainActivity extends Activity {
                     if(isDestroyed() || sequence!=generation)return;
                     setBusy(false);status.setText(note);display(ready,true);
                     if(online)getPreferences(MODE_PRIVATE).edit().putLong("checked",System.currentTimeMillis()).apply();
-                    if(UpdateChannel.PRIVATE && pending!=null && resumed)resumeInstall(ready);
+                    if(pending!=null && resumed)resumeInstall(ready);
                 });
             }catch(Exception e){runOnUiThread(()->{
                 if(isDestroyed() || sequence!=generation)return;
@@ -255,7 +256,11 @@ public final class MainActivity extends Activity {
                 Updates.App current=u.apps.get(selected.id);
                 if(current==null || !selected.hash.equals(current.hash) || !current.wanted() || current.problem!=null)
                     throw new java.io.IOException();
-                if(!current.ready){u.download(current);current.ready=true;}
+                if(!current.ready){
+                    if (UpdateChannel.PRIVATE) u.download(current);
+                    else u.stageVerified(current);
+                    current.ready=true;
+                }
                 runOnUiThread(()->{
                     if(isDestroyed() || sequence!=generation)return;
                     setBusy(false);status.setText("Verified "+current.label);display(u,true);
@@ -305,15 +310,20 @@ public final class MainActivity extends Activity {
                 b.setAllCaps(false);
                 b.setText(UpdateChannel.PRIVATE
                     ? (!a.ready ? "Download and install" : a.installed == null ? "Install" : "Install update")
-                    : saved != null ? "Install…" : (a.installed == null ? "Download APK" : "Update"));
+                    : a.installed == null ? "Install…" : "Install update…");
                 b.setEnabled(interactive);
-                if (UpdateChannel.PRIVATE)
-                    b.setOnClickListener(v -> prepare(a));
-                else
-                    b.setOnClickListener(v -> downloadUpdate(a, saved));
+                b.setOnClickListener(v -> prepare(a));
                 if (!UpdateChannel.PRIVATE && a.installed != null && saved == null)
                     pendingUpdates.add(a.hash);
                 card.addView(b);
+                if (!UpdateChannel.PRIVATE) {
+                    Button save = new Button(this);
+                    save.setAllCaps(false);
+                    save.setText(saved == null ? "Save verified APK" : "Open download folder");
+                    save.setEnabled(interactive);
+                    save.setOnClickListener(v -> downloadUpdate(a, saved));
+                    card.addView(save);
+                }
             }
             if (!UpdateChannel.PRIVATE && a.launchable && !getPackageName().equals(a.id)) {
                 Button launch = new Button(this);
@@ -428,8 +438,8 @@ public final class MainActivity extends Activity {
     private static String downloadResult(int saved, int wanted) {
         if (saved == 0) return "No updates were saved. Check for updates and try again.";
         if (saved < wanted) return "Saved " + saved + " of " + wanted + " updates. Retry the remaining downloads.";
-        if (saved == 1) return "Download verified. Tap Install to open the APK in Android Files.";
-        return saved + " downloads verified. Tap Install for each app.";
+        return (saved == 1 ? "Verified APK saved." : saved + " verified APKs saved.")
+            + " Use Open download folder to find a saved APK.";
     }
     private void install(Updates.App a) {
         try {

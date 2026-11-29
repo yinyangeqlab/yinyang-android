@@ -59,7 +59,7 @@ final class Updates {
         progress = listener;
         ctx = context.getApplicationContext();
         dir = new File(ctx.getFilesDir(), "apks");
-        if (UpdateChannel.PRIVATE && !dir.isDirectory() && !dir.mkdir())
+        if (!dir.isDirectory() && !dir.mkdir())
             throw new IOException("Cannot open update storage.");
         catalog = new AtomicFile(new File(ctx.getFilesDir(), "catalog.json"));
         JSONObject config;
@@ -126,7 +126,7 @@ final class Updates {
                     continue;
                 }
                 inspectInstalled(a);
-                if (UpdateChannel.PRIVATE && a.wanted()) {
+                if (a.wanted()) {
                     File path = file(a);
                     if (path.exists()) {
                         try {
@@ -143,8 +143,7 @@ final class Updates {
                 a.problem = "Could not verify this build. Check again.";
             }
         }
-        if (UpdateChannel.PRIVATE)
-            cleanStagedApks();
+        cleanStagedApks();
     }
 
     private void readCatalogApps(JSONArray list, boolean optional) throws IOException, JSONException {
@@ -309,6 +308,16 @@ final class Updates {
                 verify(a, temp);
             }
             if (!temp.renameTo(file(a)))
+                throw new IOException("Cannot stage this update.");
+        } finally {
+            temp.delete();
+        }
+    }
+
+    void stageVerified(App app) throws Exception {
+        File temp = downloadVerified(app);
+        try {
+            if (!temp.renameTo(file(app)))
                 throw new IOException("Cannot stage this update.");
         } finally {
             temp.delete();
