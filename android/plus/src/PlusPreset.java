@@ -129,6 +129,56 @@ final class PlusPreset {
         return new Banks(user, match, userReduction);
     }
 
+    /** Honor the authored total gain where possible, including presets already staged by the website. */
+    static Banks playbackBanks(Mode mode, Channel common, Channel left, Channel right) {
+        Banks routed = banks(mode, common, left, right, false);
+        Channel user = routed.user;
+        Channel[] ears = routed.match;
+        int userReduction = 0;
+        if (ears != null && (user.preamp != 0 || !user.bands.isEmpty())) {
+            // USR is upstream. Move its excess level into both SPK preamps equally.
+            userReduction = requiredAttenuation(peak(user), 1.5);
+            int restored = Math.min(userReduction, 240 - Math.max(ears[0].preamp, ears[1].preamp));
+            user = reduce(user, userReduction);
+            ears[0] = reduce(ears[0], -restored);
+            ears[1] = reduce(ears[1], -restored);
+        }
+        double peak = ears == null ? peak(user) : Math.max(peak(user, ears[0]), peak(user, ears[1]));
+        int trim = requiredAttenuation(peak, .5);
+        int fromUser = Math.min(trim, user.preamp + 240);
+        user = reduce(user, fromUser);
+        if (trim > fromUser) {
+            Peq.require(ears != null, "This bank needs more attenuation than its preamp supports.");
+            ears[0] = reduce(ears[0], trim - fromUser);
+            ears[1] = reduce(ears[1], trim - fromUser);
+        }
+        return new Banks(user, ears, userReduction + fromUser);
+    }
+
+    private static int requiredAttenuation(double peak, double reserve) {
+        return Math.max(0, (int) Math.ceil((peak + reserve) * 10 - 1e-7));
+    }
+
+    private static double peak(Channel... chain) {
+        double result = Double.NEGATIVE_INFINITY;
+        for (double rate : new double[]{44100, 48000, 88200, 96000}) {
+            PeqResponse[] stages = new PeqResponse[chain.length];
+            for (int i = 0; i < chain.length; i++) stages[i] = response(chain[i], rate);
+            result = Math.max(result, PeqResponse.peak(rate, hz -> {
+                double db = 0;
+                for (PeqResponse stage : stages) db += stage.db(hz);
+                return db;
+            }));
+            for (Channel channel : chain)
+                for (Band band : channel.bands) {
+                    double db = 0;
+                    for (PeqResponse stage : stages) db += stage.db(band.hz);
+                    result = Math.max(result, db);
+                }
+        }
+        return result;
+    }
+
     private static Channel reduce(Channel channel, int attenuation) {
         Peq.require(channel.preamp - attenuation >= -240,
             "One bank needs more attenuation than its preamp supports. Reduce boost or the left/right preamp difference.");

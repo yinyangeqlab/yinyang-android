@@ -48,6 +48,7 @@ import android.widget.Toast
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import com.superglobalpeq.app.dsp.EqualizerApoParser
+import com.superglobalpeq.app.dsp.PlaybackGain
 import com.superglobalpeq.app.model.EqPreset
 import com.yinyangeq.qudelixprobe.ReportClient
 import rikka.shizuku.Shizuku
@@ -89,6 +90,9 @@ class PlaybackActivity : Activity() {
     private lateinit var presetName: TextView
     private lateinit var presetHint: TextView
     private lateinit var fitDetails: TextView
+    private lateinit var gainDetails: TextView
+    private var renderedGainPreset: EqPreset? = null
+    private var renderedGainMode: PresetPlaybackMode? = null
     private lateinit var filters: LinearLayout
     private lateinit var filterCounts: List<TextView>
     private lateinit var filterDetails: TextView
@@ -417,6 +421,9 @@ class PlaybackActivity : Activity() {
             addView(presetHint, spaced(6))
             fitDetails = label("", 14, appearance.muted)
             addView(fitDetails, spaced(10))
+            renderedGainPreset = null
+            gainDetails = label("", 14, appearance.ink)
+            addView(gainDetails, spaced(10))
             filters = LinearLayout(this@PlaybackActivity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 setBaselineAligned(false)
@@ -953,6 +960,15 @@ class PlaybackActivity : Activity() {
         }.orEmpty()
         fitDetails.update(details)
         fitDetails.visible(details.isNotEmpty())
+        gainDetails.visible(preset != null)
+        if (preset != null) {
+            val mode = PresetPlaybackMode.forPreset(preset, if (reviewing) PresetPlaybackMode.BOTH else pairedMode)
+            if (renderedGainPreset !== preset || renderedGainMode != mode) {
+                gainDetails.update(describeGain(preset, mode))
+                renderedGainPreset = preset
+                renderedGainMode = mode
+            }
+        }
         filters.visible(preset != null)
         playbackModes.visible(!reviewing && preset != null && PresetKind.of(preset) == PresetKind.PAIRED)
         modeButtons.forEach { (mode, control) -> control.isSelected = mode == pairedMode }
@@ -992,6 +1008,27 @@ class PlaybackActivity : Activity() {
             else -> "Start phone EQ"
         })
         stop.visible(state.running || state.busy)
+    }
+
+    private fun describeGain(preset: EqPreset, mode: PresetPlaybackMode): String = buildString {
+        val active = mode.config(preset).preset
+        val gain = PlaybackGain.estimate(active)
+        fun signed(db: Double) = String.format(Locale.getDefault(), "%+.2f dB", db)
+        val fit = preset.fit
+        val rms = when (mode) {
+            PresetPlaybackMode.MAIN -> fit?.mainRms
+            PresetPlaybackMode.CHANNEL -> null
+            PresetPlaybackMode.BOTH -> fit?.stereoRms
+        }
+        if (rms != null) {
+            val label = if (mode == PresetPlaybackMode.MAIN) "Main EQ RMS" else "Stereo RMS"
+            appendLine(String.format(Locale.getDefault(), "%s  %.3f dB", label, rms))
+        }
+        val preamp = if (mode == PresetPlaybackMode.CHANNEL) "—" else signed(active.commonPreampDb)
+        appendLine("Main EQ preamp  $preamp")
+        appendLine("Gain at 1 kHz  L ${signed(gain.leftDb)} / R ${signed(gain.rightDb)}")
+        append(String.format(Locale.getDefault(), "Est. peak headroom  %.2f dB · 48 kHz", gain.headroomDb))
+        if (active.gain.outputDb != 0.0) append("\nPost-filter gain  ${signed(active.gain.outputDb)}")
     }
 
     private fun describeFilters(preset: EqPreset): String = buildString {
@@ -1247,6 +1284,6 @@ class PlaybackActivity : Activity() {
         private const val RESTORE_LIBRARY = 6
         private const val RESTORE_OFFER_SEEN = "libraryRestoreOfferSeen"
         private const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
-        private val COMPANION_PACKAGES = setOf("com.yinyangeq.android.companion", "com.yinyangeq.companion.preview")
+        private val COMPANION_PACKAGES = setOf("com.yinyangeq.android.companion", "com.yinyangeq.companion.preview", "com.yinyangeq.companion.gainpreview")
     }
 }

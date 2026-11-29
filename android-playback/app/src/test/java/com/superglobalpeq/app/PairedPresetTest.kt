@@ -3,6 +3,7 @@ package com.superglobalpeq.app
 import com.superglobalpeq.app.dsp.EqualizerApoParser
 import com.superglobalpeq.app.dsp.BiquadCoefficients
 import com.superglobalpeq.app.dsp.StereoPeqProcessor
+import com.superglobalpeq.app.dsp.PlaybackGain
 import com.superglobalpeq.app.model.ActiveDspConfig
 import com.superglobalpeq.app.model.EqPresetBaseline
 import org.junit.Assert.assertEquals
@@ -140,6 +141,56 @@ class PairedPresetTest {
         assertEquals(PresetKind.CHANNEL, PresetKind.of(
             PresetInput.parse(EqualizerApoParser.export(channel), "Channel Match only").preset
         ))
+    }
+
+    @Test fun websiteGainsPlayExactlyOnceAndGeneratedGainFollowsPlaybackMode() {
+        val source = """
+            Channel: L R
+            Preamp: -7 dB
+            Filter 1: ON PK Fc 1000 Hz Gain 4 dB Q 1
+
+            Channel: L
+            Preamp: -2 dB
+            Filter 2: ON PK Fc 1000 Hz Gain -3 dB Q 1
+
+            Channel: R
+            Preamp: -3 dB
+            Filter 3: ON PK Fc 1000 Hz Gain 2 dB Q 1
+        """.trimIndent()
+        val website = PresetInput.parse(source, "Website").preset
+        assertEquals(0.0, website.gain.outputDb, 0.0)
+        val generated = PresetInput.parse(
+            "# YinYang-Output-Gain: 2 main\n# YinYang-Section-Gains: 1 0.5\n" +
+                source.replace("Preamp: -7 dB", "Preamp: -5 dB"), "Phone export"
+        ).preset
+        assertEquals(website.commonPreampDb, generated.commonPreampDb, 0.0)
+        assertEquals(website.leftPreampDb, generated.leftPreampDb, 0.0)
+        assertEquals(website.rightPreampDb, generated.rightPreampDb, 0.0)
+        val exported = PresetInput.export(generated)
+        assertEquals(generated.gain, PresetInput.parse(exported, "Round trip").preset.gain)
+        val plain = PresetInput.parse(exported.lineSequence().filterNot { it.startsWith("#") }.joinToString("\n"), "APO").preset
+        assertEquals(0.0, plain.gain.outputDb, 0.0)
+        assertEquals(PlaybackGain.estimate(generated).leftDb, PlaybackGain.estimate(plain).leftDb, 1e-12)
+        assertEquals(PlaybackGain.estimate(generated).rightDb, PlaybackGain.estimate(plain).rightDb, 1e-12)
+        assertEquals(1.0, PresetPlaybackMode.MAIN.config(generated).preset.gain.outputDb, 0.0)
+        assertEquals(0.5, PresetPlaybackMode.CHANNEL.config(generated).preset.gain.outputDb, 0.0)
+        assertEquals(2.0, PresetPlaybackMode.BOTH.config(generated).preset.gain.outputDb, 0.0)
+        for ((input, expected) in listOf(website to Pair(-8.0, -4.0), generated to Pair(-6.0, -2.0))) {
+            val gain = PlaybackGain.estimate(input)
+            assertEquals(expected.first, gain.leftDb, 1e-8)
+            assertEquals(expected.second, gain.rightDb, 1e-8)
+            val processor = StereoPeqProcessor()
+            processor.updateConfig(PresetPlaybackMode.BOTH.config(input))
+            val samples = ShortArray(48000 * 2) { i ->
+                (12000 * kotlin.math.sin((i / 2) * 2 * Math.PI / 48)).toInt().toShort()
+            }
+            processor.processInterleavedPcm16(samples, samples.size)
+            for (ear in 0..1) {
+                val peak = (samples.size - 96 + ear until samples.size step 2).maxOf { samples[it].toInt() }
+                val db = 20 * kotlin.math.log10(peak / 12000.0)
+                assertEquals(if (ear == 0) gain.leftDb else gain.rightDb, db, .004)
+            }
+        }
     }
 
     @Test fun exportFilenameKeepsOneExtensionAndRemovesPathSeparators() {

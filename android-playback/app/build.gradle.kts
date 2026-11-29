@@ -16,11 +16,15 @@ android {
         applicationId = "com.yinyangeq.android.playback"
         minSdk = 33
         targetSdk = 36
-        versionCode = 15
-        versionName = "0.3.8"
+        versionCode = 16
+        versionName = "0.3.9"
+    }
+    buildTypes.getByName("debug") {
+        if (providers.gradleProperty("phoneEqPreview").isPresent) applicationIdSuffix = ".gainpreview"
     }
     buildFeatures {
         aidl = true
+        buildConfig = true
     }
     sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/phone-eq-licenses").get().asFile)
     sourceSets.getByName("main").java.srcDir(layout.buildDirectory.dir("generated/report-client").get().asFile)

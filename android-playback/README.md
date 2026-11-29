@@ -16,6 +16,8 @@ After reproducing the issue, tap **Report a bug** in the upper right, then **Cop
 
 Import Main EQ filters without a channel header, or use `Channel: L` and `Channel: R` for a Channel Match preset. A TXT containing both kinds imports as Paired EQ. On a paired preset, choose **Main EQ**, **Channel Match**, or **Both**, then tap **Start phone EQ** or **Apply playback mode**.
 
+Review shows the Main EQ preamp, left and right gain at 1 kHz, and estimated peak headroom at 48 kHz. Generated Phone EQ presets carry gain that is applied after the selected filters. Equalizer APO imports play at their authored gain.
+
 On a selected preset, **Copy filters** copies Equalizer APO text and **Export TXT** saves that text to a location you choose. Both include the entire preset, including its main, left, and right sections.
 
 ## Build and license

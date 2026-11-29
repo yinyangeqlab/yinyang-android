@@ -6,6 +6,7 @@ import java.net.ProtocolException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 
 public final class PlusTest {
@@ -72,6 +73,15 @@ public final class PlusTest {
         PlusPreset.Banks protectedEq = PlusPreset.banks(PlusPreset.Mode.SHARED, boost, left, right, true);
         check(protectedEq.userReduction >= 115 && Math.abs(PlusPreset.response(protectedEq.user, 48000).db(1000) + 1.5) <= .11,
             "Modeled preamp leaves 1.5 dB peak margin");
+        PlusPreset.Channel trimLeft = new PlusPreset.Channel(-120, Collections.emptyList());
+        PlusPreset.Channel trimRight = new PlusPreset.Channel(-130, Collections.emptyList());
+        PlusPreset.Banks authored = PlusPreset.playbackBanks(PlusPreset.Mode.LAYERED, boost, trimLeft, trimRight);
+        check(authored.user.preamp == -115 && authored.match[0].preamp == -5 && authored.match[1].preamp == -15,
+            "Preserve authored final gain and balance while moving upstream headroom into both SPK banks");
+        PlusPreset.Banks applied = PlusPreset.playbackBanks(PlusPreset.Mode.LAYERED, authored.user,
+            authored.match[0], authored.match[1]);
+        check(applied.user.preamp == authored.user.preamp && applied.match[0].preamp == authored.match[0].preamp
+            && applied.match[1].preamp == authored.match[1].preamp, "Applying the staged banks does not trim twice");
         PlusPreset.Channel excessive = new PlusPreset.Channel(0, Arrays.asList(new PlusPreset.Band(5, 1000, 500, 1024)));
         rejects(() -> PlusPreset.banks(PlusPreset.Mode.SHARED, excessive, left, right, true), "Never clip required attenuation silently");
     }

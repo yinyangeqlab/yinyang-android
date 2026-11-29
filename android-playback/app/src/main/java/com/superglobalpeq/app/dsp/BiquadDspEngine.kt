@@ -7,6 +7,8 @@ import com.superglobalpeq.app.model.PeqBand
 import com.superglobalpeq.app.model.SwapPosition
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.min
@@ -15,6 +17,8 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tanh
+
+internal const val PHONE_DSP_RATE = 48000
 
 data class BiquadCoefficients(
     val b0: Double,
@@ -25,11 +29,10 @@ data class BiquadCoefficients(
 ) {
     fun magnitudeDbAt(freqHz: Double, sampleRate: Double): Double {
         val w = 2.0 * PI * freqHz / sampleRate
-        val cosW = cos(w)
-        val sinW = sin(w)
-        val cos2W = cos(2.0 * w)
-        val sin2W = sin(2.0 * w)
+        return magnitudeDb(cos(w), sin(w), cos(2.0 * w), sin(2.0 * w))
+    }
 
+    internal fun magnitudeDb(cosW: Double, sinW: Double, cos2W: Double, sin2W: Double): Double {
         val numRe = b0 + b1 * cosW + b2 * cos2W
         val numIm = -b1 * sinW - b2 * sin2W
         val denRe = 1.0 + a1 * cosW + a2 * cos2W
@@ -215,8 +218,8 @@ object FrequencyResponseCalculator {
                 rDb += rightCoeffs[k].magnitudeDbAt(f, sampleRate)
             }
 
-            val totL = cDb + lDb
-            val totR = cDb + rDb
+            val totL = cDb + lDb + preset.gain.outputDb
+            val totR = cDb + rDb + preset.gain.outputDb
             if (totL > peakLeft) peakLeft = totL
             if (totR > peakRight) peakRight = totR
 
@@ -253,6 +256,51 @@ object FrequencyResponseCalculator {
     }
 }
 
+internal data class PlaybackGain(val leftDb: Double, val rightDb: Double, val headroomDb: Double) {
+    companion object {
+        fun estimate(preset: EqPreset): PlaybackGain {
+            val rate = PHONE_DSP_RATE.toDouble()
+            val common = preset.commonBands.filter { it.enabled }
+            fun channel(preamp: Double, bands: List<PeqBand>): Pair<Double, Double> {
+                val chain = common + bands.filter { it.enabled }
+                val coeffs = chain.map { BiquadCoefficients.fromBand(it, rate) }
+                val gain = preset.commonPreampDb + preamp + preset.gain.outputDb
+                fun level(hz: Double): Double {
+                    val w = 2 * PI * hz / rate
+                    val c = cos(w)
+                    val s = sin(w)
+                    val c2 = cos(2 * w)
+                    val s2 = sin(2 * w)
+                    return gain + coeffs.sumOf { it.magnitudeDb(c, s, c2, s2) }
+                }
+                val step = ln(rate / .2) / 4096
+                fun sample(index: Double) = level(.1 * exp(step * index))
+                val samples = DoubleArray(4097) { sample(it.toDouble()) }
+                var peak = max(max(level(0.0), level(rate / 2)), samples.max())
+                chain.forEach { peak = max(peak, level(it.frequencyHz)) }
+                for (i in 1 until samples.lastIndex) {
+                    if (samples[i] <= samples[i - 1] || samples[i] <= samples[i + 1]) continue
+                    var low = i - 1.0
+                    var high = i + 1.0
+                    repeat(16) {
+                        val a = low + (high - low) / 3
+                        val b = high - (high - low) / 3
+                        if (sample(a) < sample(b)) low = a else high = b
+                    }
+                    peak = max(peak, sample((low + high) / 2))
+                }
+                return level(1000.0) to peak
+            }
+
+            val (leftDb, leftPeak) = channel(preset.leftPreampDb, preset.leftBands)
+            val (rightDb, rightPeak) = channel(preset.rightPreampDb, preset.rightBands)
+            val swapOutputs = preset.channelSwap && preset.swapPosition == SwapPosition.AFTER_INDEPENDENT_EQ
+            return PlaybackGain(if (swapOutputs) rightDb else leftDb, if (swapOutputs) leftDb else rightDb,
+                -max(leftPeak, rightPeak))
+        }
+    }
+}
+
 /**
  * Thread-safe, zero-allocation (in audio thread) 64-bit TDF-II stereo parametric EQ processor.
  */
@@ -264,6 +312,7 @@ class StereoPeqProcessor(private val sampleRate: Double = 48000.0) {
         val commonPreampLinear: Double,
         val leftPreampLinear: Double,
         val rightPreampLinear: Double,
+        val outputGainLinear: Double,
         val commonCoeffs: Array<BiquadCoefficients>,
         val leftCoeffs: Array<BiquadCoefficients>,
         val rightCoeffs: Array<BiquadCoefficients>
@@ -277,6 +326,7 @@ class StereoPeqProcessor(private val sampleRate: Double = 48000.0) {
         commonPreampLinear = 1.0,
         leftPreampLinear = 1.0,
         rightPreampLinear = 1.0,
+        outputGainLinear = 1.0,
         commonCoeffs = emptyArray(),
         leftCoeffs = emptyArray(),
         rightCoeffs = emptyArray()
@@ -308,6 +358,7 @@ class StereoPeqProcessor(private val sampleRate: Double = 48000.0) {
             commonPreampLinear = dbToLinear(preset.commonPreampDb),
             leftPreampLinear = dbToLinear(preset.leftPreampDb),
             rightPreampLinear = dbToLinear(preset.rightPreampDb),
+            outputGainLinear = dbToLinear(preset.gain.outputDb),
             commonCoeffs = common,
             leftCoeffs = left,
             rightCoeffs = right
@@ -379,8 +430,8 @@ class StereoPeqProcessor(private val sampleRate: Double = 48000.0) {
                 r = tmp
             }
 
-            pcm[i] = quantizeSoftLimited(l)
-            pcm[i + 1] = quantizeSoftLimited(r)
+            pcm[i] = quantizeSoftLimited(l * chain.outputGainLinear)
+            pcm[i + 1] = quantizeSoftLimited(r * chain.outputGainLinear)
             i += 2
         }
     }
@@ -423,7 +474,7 @@ class StereoPeqProcessor(private val sampleRate: Double = 48000.0) {
             l = r
             r = tmp
         }
-        return l to r
+        return (l * chain.outputGainLinear) to (r * chain.outputGainLinear)
     }
 
     private fun ensureStateArrays(chain: CompiledChain) {

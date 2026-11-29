@@ -483,7 +483,7 @@ public final class PlusActivity extends AppearanceActivity {
     private void changeEqMode(PlusPreset.Mode next, int stage) {
         if (libraryBusy || applying || blind.active() || blindBusy || swapPending() || channelSwapBusy) return;
         if (next!=mode) {
-            try { PlusPreset.banks(next,mainFor(next),draft[1],draft[2],true); }
+            try { PlusPreset.playbackBanks(next,mainFor(next),draft[1],draft[2]); }
             catch(IllegalArgumentException error) { showError(error.getMessage()); return; }
             switchMode(next);
             saveDraft();
@@ -532,7 +532,7 @@ public final class PlusActivity extends AppearanceActivity {
     private void exportPair() {
         try {
             PlusPreset.Channel main=mainFor(PlusPreset.Mode.LAYERED);
-            PlusPreset.banks(PlusPreset.Mode.LAYERED,main,draft[1],draft[2],true);
+            PlusPreset.playbackBanks(PlusPreset.Mode.LAYERED,main,draft[1],draft[2]);
             String mainText=PlusPreset.file(new PlusPreset.Channel[]{main},Math.max(1,main.bands.size()));
             String matchText=PlusPreset.file(new PlusPreset.Channel[]{draft[1],draft[2]},
                     Math.max(1,Math.max(draft[1].bands.size(),draft[2].bands.size())));
@@ -1117,9 +1117,9 @@ public final class PlusActivity extends AppearanceActivity {
         }
         PlusPreset.Channel[][] banks=new PlusPreset.Channel[3][];
         try {
-            PlusPreset.Banks routed = PlusPreset.banks(group==2 ? PlusPreset.Mode.SHARED : PlusPreset.Mode.LAYERED,
+            PlusPreset.Banks routed = PlusPreset.playbackBanks(group==2 ? PlusPreset.Mode.SHARED : PlusPreset.Mode.LAYERED,
                 group==1 ? PlusPreset.Channel.flat() : draft[0], group==0 ? PlusPreset.Channel.flat() : draft[1],
-                group==0 ? PlusPreset.Channel.flat() : draft[2],true);
+                group==0 ? PlusPreset.Channel.flat() : draft[2]);
             if(group==2) banks[2]=new PlusPreset.Channel[]{routed.user};
             else { banks[0]=new PlusPreset.Channel[]{routed.user}; banks[1]=routed.match; }
         } catch(IllegalArgumentException e) { showError(e.getMessage()); return; }
@@ -1227,7 +1227,7 @@ public final class PlusActivity extends AppearanceActivity {
             if(source.equals(stageText(g))){toast("Starting filters already loaded.");return;}
             PlusPreset.Channel[] saved=PlusPreset.parse(source,g==1,g==1?20:30),next=draft.clone();
             if(g==1){next[1]=saved[0];next[2]=saved[1];}else next[0]=saved[0];
-            PlusPreset.banks(mode,next[0],next[1],next[2],true);
+            PlusPreset.playbackBanks(mode,next[0],next[1],next[2]);
             draft=next;saveFilterEdit(false);render(true);
         }catch(IllegalArgumentException error){showError(error.getMessage());}
     }
@@ -1323,7 +1323,7 @@ public final class PlusActivity extends AppearanceActivity {
             PlusPreset.Channel[] recovered=PlusPreset.parse(steps.getString(steps.length()-1),stage==1,stage==1?20:30);
             PlusPreset.Channel[] next=draft.clone();
             if(stage==1){next[1]=recovered[0];next[2]=recovered[1];}else next[0]=recovered[0];
-            PlusPreset.banks(mode,next[0],next[1],next[2],true);
+            PlusPreset.playbackBanks(mode,next[0],next[1],next[2]);
             SharedPreferences.Editor change=storage.edit();
             pushStep(change,(undo?"redo:":"undo:")+stage,stageText(stage));
             steps.remove(steps.length()-1);
@@ -1385,7 +1385,7 @@ public final class PlusActivity extends AppearanceActivity {
 
     private void exportBank(boolean matching) {
         try {
-            PlusPreset.Banks plan = PlusPreset.banks(mode, draft[0], draft[1], draft[2], true);
+            PlusPreset.Banks plan = PlusPreset.playbackBanks(mode, draft[0], draft[1], draft[2]);
             PlusPreset.Channel[] channels = matching ? plan.match : new PlusPreset.Channel[]{plan.user};
             int slots = matching ? 20 : mode == PlusPreset.Mode.LAYERED ? 10 : 30;
             awaitingExport = PlusPreset.file(channels, slots);
@@ -1432,13 +1432,15 @@ public final class PlusActivity extends AppearanceActivity {
             else try {
                 String match=data.getStringExtra("matchText");
                 PlusPreset.Channel[] next=draft.clone();
-                PlusPreset.Mode layout=match!=null && !match.isEmpty()?PlusPreset.Mode.LAYERED:mode;
+                boolean generated=data.getBooleanExtra("generated",false);
+                PlusPreset.Mode layout=match!=null && !match.isEmpty()?PlusPreset.Mode.LAYERED
+                    :generated?PlusPreset.Mode.SHARED:mode;
                 next[0]=mainFor(layout);
                 if(match!=null && !match.isEmpty()){
                     PlusPreset.Channel[] ears=PlusPreset.parse(match,true,20);next[1]=ears[0];next[2]=ears[1];
                 }
                 if(!tuning.isEmpty())next[0]=PlusPreset.parse(tuning,false,30)[0];
-                PlusPreset.banks(layout,next[0],next[1],next[2],true);
+                PlusPreset.playbackBanks(layout,next[0],next[1],next[2]);
                 switchMode(layout);draft=next;
                 if(!tuning.isEmpty())rememberStages(mode==PlusPreset.Mode.SHARED?2:0);
                 if(match!=null && !match.isEmpty())rememberStages(1);
@@ -1528,7 +1530,7 @@ public final class PlusActivity extends AppearanceActivity {
         if (connection.status == null) { syncText("Phone draft · Waiting for your 5K Plus."); return; }
         PlusPreset.Mode layout = mode;
         PlusPreset.Banks plan;
-        try { plan = PlusPreset.banks(layout, draft[0], draft[1], draft[2], true); }
+        try { plan = PlusPreset.playbackBanks(layout, draft[0], draft[1], draft[2]); }
         catch (IllegalArgumentException error) { syncText(error.getMessage()); return; }
         if (!writable()) { syncText("Live EQ requires firmware 1.0.3."); return; }
         queuedRevision = revision;

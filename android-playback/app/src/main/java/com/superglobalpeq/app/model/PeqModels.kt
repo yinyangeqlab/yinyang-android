@@ -80,6 +80,23 @@ data class PeqBand(
     }
 }
 
+data class PresetGain(
+    val outputDb: Double = 0.0,
+    val mainOnlyDb: Double? = null,
+    val matchOnlyDb: Double? = null
+) {
+    fun toJson(): JSONObject = JSONObject().put("outputDb", outputDb)
+        .put("mainOnlyDb", mainOnlyDb).put("matchOnlyDb", matchOnlyDb)
+
+    companion object {
+        fun fromJson(value: JSONObject?) = PresetGain(
+            outputDb = value?.optDouble("outputDb", 0.0) ?: 0.0,
+            mainOnlyDb = value?.optDouble("mainOnlyDb")?.takeIf(Double::isFinite),
+            matchOnlyDb = value?.optDouble("matchOnlyDb")?.takeIf(Double::isFinite),
+        )
+    }
+}
+
 data class EqPresetBaseline(
     val commonPreampDb: Double = 0.0,
     val commonBands: List<PeqBand> = emptyList(),
@@ -88,7 +105,8 @@ data class EqPresetBaseline(
     val rightPreampDb: Double = 0.0,
     val rightBands: List<PeqBand> = emptyList(),
     val channelSwap: Boolean = false,
-    val swapPosition: SwapPosition = SwapPosition.BEFORE_INDEPENDENT_EQ
+    val swapPosition: SwapPosition = SwapPosition.BEFORE_INDEPENDENT_EQ,
+    val gain: PresetGain = PresetGain()
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("commonPreampDb", commonPreampDb)
@@ -99,6 +117,7 @@ data class EqPresetBaseline(
         put("rightBands", JSONArray().apply { rightBands.forEach { put(it.toJson()) } })
         put("channelSwap", channelSwap)
         put("swapPosition", swapPosition.name)
+        if (gain != PresetGain()) put("gain", gain.toJson())
     }
 
     companion object {
@@ -110,7 +129,8 @@ data class EqPresetBaseline(
             rightPreampDb = preset.rightPreampDb,
             rightBands = preset.rightBands.map { it.copy() },
             channelSwap = preset.channelSwap,
-            swapPosition = preset.swapPosition
+            swapPosition = preset.swapPosition,
+            gain = preset.gain
         )
 
         fun fromJson(obj: JSONObject): EqPresetBaseline {
@@ -133,7 +153,8 @@ data class EqPresetBaseline(
                 rightPreampDb = obj.optDouble("rightPreampDb", 0.0),
                 rightBands = parseBands("rightBands"),
                 channelSwap = obj.optBoolean("channelSwap", false),
-                swapPosition = swapPos
+                swapPosition = swapPos,
+                gain = PresetGain.fromJson(obj.optJSONObject("gain"))
             )
         }
     }
@@ -152,7 +173,8 @@ data class EqPreset(
     val swapPosition: SwapPosition = SwapPosition.BEFORE_INDEPENDENT_EQ,
     val updatedAtEpochMs: Long = System.currentTimeMillis(),
     val baseline: EqPresetBaseline? = null,
-    val fit: PresetFit? = null
+    val fit: PresetFit? = null,
+    val gain: PresetGain = PresetGain()
 ) {
     val isModifiedFromBaseline: Boolean
         get() = baseline != null && !matchesBaseline(baseline)
@@ -174,7 +196,7 @@ data class EqPreset(
             abs(leftPreampDb - b.leftPreampDb) <= 1e-4 &&
             abs(rightPreampDb - b.rightPreampDb) <= 1e-4 &&
             channelSwap == b.channelSwap &&
-            swapPosition == b.swapPosition &&
+            swapPosition == b.swapPosition && gain == b.gain &&
             bandsEqual(commonBands, b.commonBands) &&
             bandsEqual(leftBands, b.leftBands) &&
             bandsEqual(rightBands, b.rightBands)
@@ -191,6 +213,7 @@ data class EqPreset(
             rightBands = b.rightBands.map { it.copy() },
             channelSwap = b.channelSwap,
             swapPosition = b.swapPosition,
+            gain = b.gain,
             updatedAtEpochMs = System.currentTimeMillis()
         )
     }
@@ -247,6 +270,7 @@ data class EqPreset(
             put("baseline", baseline.toJson())
         }
         if (fit != null) put("fit", fit.toJson())
+        if (gain != PresetGain()) put("gain", gain.toJson())
     }
 
     companion object {
@@ -277,7 +301,8 @@ data class EqPreset(
                 swapPosition = swapPos,
                 updatedAtEpochMs = obj.optLong("updatedAtEpochMs", System.currentTimeMillis()),
                 baseline = baseline,
-                fit = obj.optJSONObject("fit")?.let(PresetFit::fromJson)
+                fit = obj.optJSONObject("fit")?.let(PresetFit::fromJson),
+                gain = PresetGain.fromJson(obj.optJSONObject("gain"))
             )
             return preset to hasSwapKey
         }

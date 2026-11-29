@@ -16,6 +16,8 @@ The original 5K offers ten independent match filters per ear. The Plus offers up
 
 In **Auto EQ**, search the site headphone index, choose a saved measurement, or attach a file. Open the target catalog in global rank order. **Personal rank** loads tournament rankings from your approved Sync link. **Generate EQ** fits Main PEQ and includes Channel Match when left and right responses are available. Save filters or paired presets as TXT, or open the best two distinct fits in Blind A/B with a linked DAC. The Plus auditions both stages together. The original 5K compares Main PEQ with its current Channel Match fixed.
 
+Choose the preset sections and destination to see the Main EQ preamp, left and right gain at 1 kHz, and estimated peak headroom beside RMS. Generated exports aim for 2 dB of headroom within the format and device limits. Select a Qudelix model to export its hardware banks.
+
 On the Devices screen, **Use Auto EQ without a device** opens the generator before you link a DAC. Fitting local files works offline. Internet access is needed to load website catalog curves and rankings.
 
 ## Audio and presets

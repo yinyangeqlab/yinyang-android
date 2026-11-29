@@ -17,7 +17,9 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.Process
 import android.util.Log
+import com.superglobalpeq.app.BuildConfig
 import com.superglobalpeq.app.PresetInput
+import com.superglobalpeq.app.dsp.PHONE_DSP_RATE
 import com.superglobalpeq.app.dsp.StereoPeqProcessor
 import com.superglobalpeq.app.model.ActiveDspConfig
 import org.json.JSONObject
@@ -33,13 +35,12 @@ import kotlin.system.exitProcess
 class AudioLoopbackUserService : IAudioLoopbackService.Stub() {
     companion object {
         private const val TAG = "SuperPeqLoopbackSvc"
-        private const val PHONE_EQ_PACKAGE = "com.yinyangeq.android.playback"
         private const val SHELL_PKG = "com.android.shell"
         private const val RULE_MATCH_ATTRIBUTE_USAGE = 0x1
         private const val RULE_MATCH_UID = 0x1 shl 2
         private const val ROUTE_FLAG_LOOP_BACK = 0x1 shl 1
         private const val AUDIO_MANAGER_SUCCESS = 0
-        private const val SAMPLE_RATE = 48000
+        private const val SAMPLE_RATE = PHONE_DSP_RATE
         private const val BLOCK_SHORTS = 480 * 2 // 10 ms @ 48 kHz stereo PCM_16BIT
     }
 
@@ -132,7 +133,7 @@ class AudioLoopbackUserService : IAudioLoopbackService.Stub() {
     private fun requirePhoneEqCaller(): Int {
         check(Process.myUid() == 2000) { "Start Shizuku with Android debugging." }
         val caller = Binder.getCallingUid()
-        if (ensureShellContext().packageManager.getPackagesForUid(caller)?.contains(PHONE_EQ_PACKAGE) != true) {
+        if (ensureShellContext().packageManager.getPackagesForUid(caller)?.contains(BuildConfig.APPLICATION_ID) != true) {
             throw SecurityException("Phone EQ did not authorize this caller.")
         }
         return caller

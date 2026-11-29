@@ -39,13 +39,14 @@ function measurementDetails(parent,measurement){
    field.oninput=()=>{measurement.fitDetails[key]=field.value;};
  }
 }
-function phoneFitPreset(saved,option,text){
+function phoneFitPreset(saved,option,text,rms){
  const details={
    device:fitDetailText(saved.fitDetails?.device)||fitDeviceName(saved),
    tips:fitDetailText(saved.fitDetails?.tips),
    size:fitDetailText(saved.fitDetails?.size),
    target:fitDetailText(saved.target).replace(/\.(?:txt|csv|tsv)$/i,''),
    fitter:fitDetailText(option.label+(option.fallback?' · fallback':'')),
+   ...rms,
  };
  const shortened=(value,limit)=>value.length>limit
    ?value.slice(0,limit-1).replace(/[\uD800-\uDBFF]$/,'').trimEnd()+'…':value;
@@ -540,24 +541,25 @@ function renderComparison(saved,parent){
  valid.sort(ordered);
  const [best,close]=saved.choices;
  const hasMatch=match=>!saved.mainOnly && match?.channels.some(ear=>ear.filters.length || ear.preamp);
- const mainText=(option,c)=>peq(c?result.user[c.ui]:option);
  const matchText=match=>hasMatch(match)?channelPeq(match.channels):'';
  const saveFiles=(name,files)=>Phone.saveFitFiles(JSON.stringify({name,files}));
- const pairedText=(main,match)=>main+(match?'\n\n'+match:'');
  function saveAll(){
-   const files=options.map((opt,i)=>{
-     const fit=valid.find(({c})=>result.user[c.ui].index===i)?.c;
-     return {name:(i+1)+' - '+opt.label+' - Main PEQ',text:mainText(opt,fit)};
-   });
-   const matchFiles=new Set();
-   for(const match of result.matches){
-     const text=matchText(match);
-     if(text && !matchFiles.has(text)){
+   try {
+     const files=options.map((opt,i)=>{
+       const fit=valid.find(({c})=>result.user[c.ui].index===i)?.c;
+       const main=fit?result.user[fit.ui]:opt;
+       return {name:(i+1)+' - '+opt.label+' - Main PEQ',text:fitText(planFitExport(main,null,'txt'))};
+     });
+     const matchFiles=new Set();
+     for(const match of result.matches){
+       if(!hasMatch(match))continue;
+       const text=fitText(planFitExport(null,match.channels,'txt'));
+       if(matchFiles.has(text))continue;
        matchFiles.add(text);
        files.push({name:matchFiles.size+' - '+match.label+' - Channel Match',text});
      }
-   }
-   saveFiles(saved.name+' - EQ fits',files);
+     saveFiles(saved.name+' - EQ fits',files);
+   }catch(error){status(error.message);}
  }
  function compareFits(){
    const describe=c=>{
@@ -591,50 +593,96 @@ function renderComparison(saved,parent){
    const box=el('article',null,parent);box.className='candidate-detail';
    el('h3',opt.label,box);
    const kpis=el('div',null,box);kpis.className='fit-kpis';
-   function metric(label,v){const col=el('div',null,kpis);el('small',label,col);el('b',v,col);}
+   function metric(label,value){
+     const col=el('div',null,kpis);
+     el('small',label,col);
+     return el('b',value,col);
+   }
    metric(c?'Stereo RMS':'Main EQ RMS',fixed(c?c.rms:opt.rms,3)+' dB');
-   if(c)metric('Peak boost',fixed(c.peak)+' dB');
-   metric('Main preamp',fixed(c?result.user[c.ui].preamp:opt.preamp,1)+' dB');
+   const preamp=metric('Main EQ preamp','—');
+   const gain=metric('Gain at 1 kHz','—');
+   const headroom=metric('Est. peak headroom','—');
    const activeFilters=c?result.user[c.ui].filters:opt.filters;
    const corrected=Array.from({length:241},(_,i)=>{const hz=20*1000**(i/240);
      return [hz,Curves.at(saved.raw,hz)+activeFilters.reduce((v,f)=>v+Curves.response(hz,f,48000),0)];});
    chart(box,[{name:'Predicted Main EQ',points:corrected},{name:'Target',points:saved.targetPoints}]);
    if(opt.labels.length)el('small',opt.labels.join(' · '),box);
    if(opt.fallback)el('small',opt.fallback,box);
-   const main=mainText(opt,c),filename=saved.name+' - '+opt.label;
-   const match=c?result.matches[c.mi]:null;
-   const matchPreset=matchText(match);
+   const main=c?result.user[c.ui]:opt,filename=saved.name+' - '+opt.label;
+   const match=c?result.matches[c.mi]:result.matches.find(m=>m.label===opt.label && hasMatch(m))
+     || result.matches.find(hasMatch);
+   const ears=hasMatch(match)?match.channels:null;
+   const title=saved.name+' · '+opt.label;
    if(c){
-     const u=result.user[c.ui],title=saved.name+' · '+opt.label;
-     el('p',match.label+' · '+[u.filters.length,...match.channels.map(ear=>ear.filters.length)].join(' / ')+' filters (Main / Left / Right)',box);
-     draftButton('Review in Filters',()=>use(title,u,saved.mainOnly?null:match.channels,graph),box).className='fit-primary';
-     if(matchPreset){
-       draftButton('Review Channel Match only',()=>use(title,null,match.channels,graph),box);
-     }
-     if(linked && library.writable)btn('Save fit to My Collection',()=>saveEntry({action:'eq',name:title.slice(0,100),filters:u.filters,preamp:u.preamp,
-       ...(match.label==='No channel correction'?{}:{match:{channelMatchMode:'custom',channelMatchPreset:{channels:match.channels.map(c=>({filters:c.filters,preampDb:c.preamp}))}}})}),box);
-   }else if(!standalone)el('p','This result exceeds the device’s filter or preamp limits.',box);
+     el('p',match.label+' · '+[main.filters.length,...match.channels.map(ear=>ear.filters.length)].join(' / ')+' filters (Main / Left / Right)',box);
+     if(linked && library.writable)btn('Save fit to My Collection',()=>saveEntry({action:'eq',name:title.slice(0,100),filters:main.filters,preamp:main.preamp,
+       ...(ears?{match:{channelMatchMode:'custom',channelMatchPreset:{channels:ears.map(ear=>({filters:ear.filters,preampDb:ear.preamp}))}}}:{})}),box);
+   }else if(!standalone)el('p','This result exceeds the linked device’s filter or preamp limits.',box);
    const exports=el('fieldset',null,box);exports.className='fit-export';
    el('legend','Use or save this preset',exports);
-   const variants=matchPreset?[
-     {label:'Paired EQ',text:pairedText(main,matchPreset)},
-     {label:'Main EQ',text:main},
-     {label:'Channel Match',text:matchPreset},
-   ]:[{label:'Main EQ',text:main}];
-   const label=el('label',null,exports);
-   el('span','Preset type',label);
-   const type=el('select',null,label);
-   for(const [index,preset] of variants.entries())el('option',preset.label,type).value=index;
+   const linkedDevice=model?'5k-plus':'5k';
+   const variants=ears?[['both','Paired EQ'],['main','Main EQ'],['match','Channel Match']]:[['main','Main EQ']];
+   const destinations=[['txt','EQ TXT'],['phone','YinYang Phone EQ'],['5k','Qudelix 5K'],['5k-plus','Qudelix 5K Plus']];
+   const type=choice(exports,'Preset type',variants,variants[0][0],update);
    type.disabled=variants.length===1;
-   const current=()=>variants[type.selectedIndex];
-   const name=()=>filename.slice(0,72)+' - '+current().label;
-   btn('Open in Phone EQ',()=>{
-     const preset=phoneFitPreset(saved,opt,current().text);
-     Phone.openPhoneEq(preset.name,preset.text);
-   },exports).className='fit-export-open';
+   const destination=choice(exports,'Destination',destinations,standalone?'phone':linkedDevice,update);
+   const note=el('small','',exports);note.setAttribute('role','status');
+   let plan,files,phonePreset;
+   const open=btn('Open in Phone EQ',()=>Phone.openPhoneEq(phonePreset.name,phonePreset.text),exports);
+   open.className='fit-export-open';
+   const review=draftButton('Review in Filters',()=>{
+     const shared=plan.main?bankText(plan.main,plan.main.filters.length?0:1):'';
+     const match=plan.match?.map((ear,i)=>'Channel: '+(i?'R':'L')+'\n'+bankText(ear,ear.filters.length?0:1)).join('\n') || '';
+     Phone.draft(JSON.stringify({name:title,shared,match,graph,generated:true}));
+   },exports);
+   review.className='fit-primary';
    const fileActions=el('div',null,exports);fileActions.className='fit-export-actions';
-   btn('Save TXT',()=>saveFiles(filename,[{name:name(),text:current().text}]),fileActions);
-   btn('Copy filters',()=>Phone.copyPeq(current().text),fileActions);
+   const save=btn('Save TXT',()=>saveFiles(filename,files),fileActions);
+   const copy=btn('Copy filters',()=>Phone.copyPeq(files[0].text),fileActions);
+   const sign=value=>(value>0?'+':'')+fixed(value,2)+' dB';
+   function update(){
+     const mode=type.value, device=destination.value, phone=device==='phone';
+     open.hidden=!phone;
+     review.hidden=standalone || device!==linkedDevice;
+     plan=null;files=[];phonePreset=null;
+     try{
+       plan=planFitExport(mode==='match'?null:main,mode==='main'?null:ears,device);
+       const label=variants.find(([key])=>key===mode)[1];
+       const base=filename.slice(0,65)+' - '+label;
+       if(phone || device==='txt'){
+         let text=fitText(plan,phone && mode==='both'?{
+           main:planFitExport(main,null,device),match:planFitExport(null,ears,device),
+         }:null);
+         if(phone){
+           phonePreset=phoneFitPreset(saved,opt,text,{...(mode!=='match'?{mainRms:opt.rms}:{}),
+             ...(mode==='both' && c?{stereoRms:c.rms}:{})});
+           text=phonePreset.text;
+         }
+         files=[{name:base,text}];
+       }else files=fitDeviceFiles(plan,device).map(({suffix,text})=>({name:base+' - '+suffix,text}));
+       preamp.textContent=plan.main?sign(plan.main.preamp):'—';
+       gain.replaceChildren();
+       el('span','L '+sign(plan.gainAt1k[0]),gain);
+       gain.append(' ');
+       el('span','R '+sign(plan.gainAt1k[1]),gain);
+       headroom.textContent=fixed(plan.headroom,2)+' dB';
+       note.textContent=plan.outputGain?'Post-filter gain '+sign(plan.outputGain)+' · 48 kHz':
+         phone?'48 kHz':device==='txt'?'44.1, 48, 88.2 and 96 kHz':'44.1, 48, 88.2 and 96 kHz · device rounding included';
+       if (!review.hidden && mode!=='both' && !(device==='5k-plus' && mode==='main')) {
+         note.textContent+=' · Reviewing one bank keeps the other bank in the device editor.';
+       }
+     }catch(error){
+       preamp.textContent=gain.textContent=headroom.textContent='—';
+       note.textContent=error.message;
+     }
+     open.disabled=!phonePreset;
+     review.disabled=!plan || !files.length;
+     save.disabled=!files.length;
+     save.textContent=files.length>1?'Save USR + SPK':'Save TXT';
+     copy.hidden=files.length>1;
+     copy.disabled=!files.length;
+   }
+   update();
    const filters=el('details',null,box);el('summary','Calculated Main EQ filters',filters);const table=el('table',null,filters);table.className='filter-values';
    const headings=el('tr',null,el('thead',null,table));
    for(const title of ['Band','Type','Hz','dB','Q'])el('th',title,headings);

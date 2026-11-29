@@ -42,8 +42,9 @@ internal object PresetInput {
     fun validate(preset: EqPreset) {
         val count = preset.commonBands.size + preset.leftBands.size + preset.rightBands.size
         val preamps = listOf(preset.commonPreampDb, preset.leftPreampDb, preset.rightPreampDb)
-        require(count > 0 || preamps.any { it != 0.0 }) { "No supported EQ filters or preamp settings were found." }
-        require(count <= MAX_FILTERS && preamps.all { it.isFinite() && it in -60.0..24.0 }) {
+        require(count > 0 || preamps.any { it != 0.0 } || preset.gain.outputDb != 0.0) { "No supported EQ filters or preamp settings were found." }
+        val outputGains = listOfNotNull(preset.gain.outputDb, preset.gain.mainOnlyDb, preset.gain.matchOnlyDb)
+        require(count <= MAX_FILTERS && (preamps + outputGains).all { it in -60.0..24.0 }) {
             "The preset exceeds the supported filter or preamp range."
         }
         val bands = preset.commonBands + preset.leftBands + preset.rightBands

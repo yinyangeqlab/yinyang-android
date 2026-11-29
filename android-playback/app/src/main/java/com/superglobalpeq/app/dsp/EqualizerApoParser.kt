@@ -4,6 +4,7 @@ import com.superglobalpeq.app.model.EqPreset
 import com.superglobalpeq.app.model.FilterType
 import com.superglobalpeq.app.model.PeqBand
 import com.superglobalpeq.app.model.PeqChannelTarget
+import com.superglobalpeq.app.model.PresetGain
 import com.superglobalpeq.app.model.SwapPosition
 import java.math.BigDecimal
 import java.util.Locale
@@ -21,6 +22,14 @@ object EqualizerApoParser {
     )
     private val quveSwapPosRegex = Regex(
         """^\s*#\s*Quve-SwapPosition\s*:\s*([A-Za-z_]+)\s*$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val outputGainRegex = Regex(
+        """^#\s*YinYang-Output-Gain\s*:\s*([+-]?\d+(?:\.\d+)?)\s+(main|match)\s*$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val sectionGainsRegex = Regex(
+        """^#\s*YinYang-Section-Gains\s*:\s*([+-]?[0-9.]+)\s+([+-]?[0-9.]+)\s*$""",
         RegexOption.IGNORE_CASE
     )
     private val preampRegex = Regex(
@@ -45,6 +54,8 @@ object EqualizerApoParser {
         var commonPreamp = 0.0
         var leftPreamp = 0.0
         var rightPreamp = 0.0
+        var gain = PresetGain()
+        var outputInMatch = false
         val commonBands = mutableListOf<PeqBand>()
         val leftBands = mutableListOf<PeqBand>()
         val rightBands = mutableListOf<PeqBand>()
@@ -63,6 +74,16 @@ object EqualizerApoParser {
             quveSwapPosRegex.matchEntire(trimmedRaw)?.let { m ->
                 val name = m.groupValues[1].uppercase(Locale.US)
                 SwapPosition.entries.firstOrNull { it.name == name }?.let { swapPosition = it }
+                return@forEachIndexed
+            }
+            outputGainRegex.matchEntire(trimmedRaw)?.let { match ->
+                gain = gain.copy(outputDb = match.groupValues[1].toDouble())
+                outputInMatch = match.groupValues[2].equals("match", ignoreCase = true)
+                return@forEachIndexed
+            }
+            sectionGainsRegex.matchEntire(trimmedRaw)?.let { match ->
+                gain = gain.copy(mainOnlyDb = match.groupValues[1].toDoubleOrNull(),
+                    matchOnlyDb = match.groupValues[2].toDoubleOrNull())
                 return@forEachIndexed
             }
             val line = rawLine.substringBefore('#').trim()
@@ -93,9 +114,9 @@ object EqualizerApoParser {
                     warnings.add("L$lineNo: Failed to parse Preamp value")
                 } else {
                     when (currentTarget) {
-                        PeqChannelTarget.COMMON -> commonPreamp = db
-                        PeqChannelTarget.LEFT -> leftPreamp = db
-                        PeqChannelTarget.RIGHT -> rightPreamp = db
+                        PeqChannelTarget.COMMON -> commonPreamp += db
+                        PeqChannelTarget.LEFT -> leftPreamp += db
+                        PeqChannelTarget.RIGHT -> rightPreamp += db
                     }
                 }
                 return@forEachIndexed
@@ -150,6 +171,14 @@ object EqualizerApoParser {
             }
         }
 
+        // The TXT's ordinary preamps carry the intended gain for APO and older Phone EQ imports.
+        if (outputInMatch) {
+            leftPreamp -= gain.outputDb
+            rightPreamp -= gain.outputDb
+        } else {
+            commonPreamp -= gain.outputDb
+        }
+
         val preset = if (existingId != null) {
             EqPreset(
                 id = existingId,
@@ -161,7 +190,8 @@ object EqualizerApoParser {
                 rightPreampDb = rightPreamp,
                 rightBands = rightBands,
                 channelSwap = channelSwap,
-                swapPosition = swapPosition
+                swapPosition = swapPosition,
+                gain = gain
             )
         } else {
             EqPreset(
@@ -173,7 +203,8 @@ object EqualizerApoParser {
                 rightPreampDb = rightPreamp,
                 rightBands = rightBands,
                 channelSwap = channelSwap,
-                swapPosition = swapPosition
+                swapPosition = swapPosition,
+                gain = gain
             )
         }
         return ParseResult(preset, warnings)
@@ -217,6 +248,20 @@ object EqualizerApoParser {
                 appendLine("# Quve-ChannelSwap: ${preset.channelSwap}")
                 appendLine("# Quve-SwapPosition: ${preset.swapPosition.name}")
             }
+            val output = preset.gain.outputDb
+            val hasMain = preset.commonBands.isNotEmpty() || preset.commonPreampDb != 0.0
+            val hasMatch = preset.leftBands.isNotEmpty() || preset.rightBands.isNotEmpty() ||
+                preset.leftPreampDb != 0.0 || preset.rightPreampDb != 0.0
+            val outputInMatch = !hasMain && hasMatch
+            if (output != 0.0) {
+                val scope = if (outputInMatch) "match" else "main"
+                appendLine("# YinYang-Output-Gain: ${number(output)} $scope")
+            }
+            val mainOnly = preset.gain.mainOnlyDb
+            val matchOnly = preset.gain.matchOnlyDb
+            if (mainOnly != null && matchOnly != null) {
+                appendLine("# YinYang-Section-Gains: ${number(mainOnly)} ${number(matchOnly)}")
+            }
             fun appendSection(preamp: Double, bands: List<PeqBand>) {
                 appendLine("Preamp: ${number(preamp)} dB")
                 bands.forEachIndexed { index, band ->
@@ -226,14 +271,15 @@ object EqualizerApoParser {
                     appendLine(" Q ${number(band.q)}")
                 }
             }
-            appendSection(preset.commonPreampDb, preset.commonBands)
-            if (preset.leftBands.isNotEmpty() || preset.leftPreampDb != 0.0) {
+            val earMakeup = if (outputInMatch) output else 0.0
+            appendSection(preset.commonPreampDb + (output - earMakeup), preset.commonBands)
+            if (preset.leftBands.isNotEmpty() || preset.leftPreampDb != 0.0 || earMakeup != 0.0) {
                 appendLine("Channel: L")
-                appendSection(preset.leftPreampDb, preset.leftBands)
+                appendSection(preset.leftPreampDb + earMakeup, preset.leftBands)
             }
-            if (preset.rightBands.isNotEmpty() || preset.rightPreampDb != 0.0) {
+            if (preset.rightBands.isNotEmpty() || preset.rightPreampDb != 0.0 || earMakeup != 0.0) {
                 appendLine("Channel: R")
-                appendSection(preset.rightPreampDb, preset.rightBands)
+                appendSection(preset.rightPreampDb + earMakeup, preset.rightBands)
             }
         }
     }

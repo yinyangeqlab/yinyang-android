@@ -70,6 +70,28 @@ final class PeqResponse {
                 (int)Math.ceil(10*(b.stereoPowerDb-quieter+reserve)-1e-8)};
     }
 
+    static double peak(double rate, java.util.function.DoubleUnaryOperator response) {
+        double step = Math.log(rate / .2) / 4096;
+        java.util.function.DoubleUnaryOperator level = index -> response.applyAsDouble(.1 * Math.exp(step * index));
+        double peak = Math.max(response.applyAsDouble(0), response.applyAsDouble(rate / 2));
+        double[] samples = new double[4097];
+        for (int i = 0; i < samples.length; i++) {
+            samples[i] = level.applyAsDouble(i);
+            peak = Math.max(peak, samples[i]);
+        }
+        for (int i = 1; i < samples.length - 1; i++) {
+            if (samples[i] <= samples[i - 1] || samples[i] <= samples[i + 1]) continue;
+            double low = i - 1, high = i + 1;
+            for (int n = 0; n < 16; n++) {
+                double a = low + (high - low) / 3, b = high - (high - low) / 3;
+                if (level.applyAsDouble(a) < level.applyAsDouble(b)) low = a;
+                else high = b;
+            }
+            peak = Math.max(peak, level.applyAsDouble((low + high) / 2));
+        }
+        return peak;
+    }
+
     double db(double hz) {
         double w = 2 * Math.PI * hz / rate, c = Math.cos(w), s = Math.sin(w), c2 = Math.cos(2 * w),
                s2 = Math.sin(2 * w);

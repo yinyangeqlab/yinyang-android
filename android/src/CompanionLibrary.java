@@ -63,8 +63,8 @@ abstract class CompanionLibrary extends AppearanceActivity {
     abstract boolean validFit(String shared,String match);
     private ValueCallback<Uri[]> selectedFiles;
     abstract void navigate(int dest);
-    final void receive(String title,String shared,String match){receive(title,shared,match,null);}
-    abstract void receive(String title,String shared,String match,String graph);
+    final void receive(String title,String shared,String match){receive(title,shared,match,null,false);}
+    abstract void receive(String title,String shared,String match,String graph,boolean generated);
     abstract void compareFits(String payload);
     @Override public void onCreate(Bundle state){
         super.onCreate(state);grant=new LibraryGrant(this);
@@ -329,7 +329,7 @@ abstract class CompanionLibrary extends AppearanceActivity {
         }
         if(request==TuningActivity.REQUEST){
             if(result==RESULT_OK && data!=null){
-                if(data.hasExtra("tuningText"))receive(data.getStringExtra("tuningName"),data.getStringExtra("tuningText"),"");
+                if(data.hasExtra("tuningText"))receive(data.getStringExtra("tuningName"),data.getStringExtra("tuningText"),"",null,false);
                 else {
                     int dest=data.getIntExtra("nav",LAB);
                     if(dest==LAB || dest==TUNING){
@@ -424,6 +424,10 @@ abstract class CompanionLibrary extends AppearanceActivity {
                 if(isDestroyed() || isFinishing())return;
                 Intent handoff=phoneEqIntent()
                         .putExtra(Intent.EXTRA_SUBJECT,name).putExtra(Intent.EXTRA_TEXT,preset);
+                if(getPackageName().equals("com.yinyangeq.companion.gainpreview")){
+                    try{startActivityForResult(new Intent(handoff).setPackage("com.yinyangeq.android.playback.gainpreview"),PHONE_EQ_HANDOFF);return;}
+                    catch(android.content.ActivityNotFoundException noPreview){/* Try the installed Phone EQ. */}
+                }
                 try{startActivityForResult(handoff,PHONE_EQ_HANDOFF);}
                 catch(android.content.ActivityNotFoundException missing){
                     try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(SITE+"/android#phone-eq")));}
@@ -476,7 +480,7 @@ abstract class CompanionLibrary extends AppearanceActivity {
                 if(title.length()>256 || shared.length()+match.length()>32768 || shared.isEmpty() && match.isEmpty())throw new IllegalArgumentException();
                 JSONObject graph=v.optJSONObject("graph");
                 new AlertDialog.Builder(CompanionLibrary.this).setTitle("Load into DSP editor?").setMessage(title)
-                    .setPositiveButton("Load draft",(d,w)->receive(title,shared,match,graph==null?null:graph.toString())).setNegativeButton("Cancel",null).show();
+                    .setPositiveButton("Load draft",(d,w)->receive(title,shared,match,graph==null?null:graph.toString(),v.optBoolean("generated"))).setNegativeButton("Cancel",null).show();
             }catch(Exception e){message("Invalid EQ draft.");}
         });}
     }
