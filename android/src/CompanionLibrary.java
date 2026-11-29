@@ -3,9 +3,13 @@ package com.yinyangeq.qudelixprobe;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.webkit.*;
 import android.widget.*;
+import android.view.Gravity;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 import org.json.*;
 import java.io.*;
 import java.net.*;
@@ -58,6 +62,8 @@ abstract class CompanionLibrary extends AppearanceActivity {
     }
     private final ExecutorService updates=Executors.newSingleThreadExecutor();
     private LinearLayout navigation;
+    private TextView standaloneTitle;
+    private OnBackInvokedCallback standaloneBack;
     private String pendingFitExport;
     abstract boolean plus();
     abstract boolean validFit(String shared,String match);
@@ -71,8 +77,24 @@ abstract class CompanionLibrary extends AppearanceActivity {
         if(state!=null)pendingFitExport=state.getString("fitExport");
         LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setBackgroundColor(BG);
         root.setOnApplyWindowInsetsListener((v,i)->{AppearanceActivity.applyInsets(v,i);return i;});
-        if(standalone())LabStyle.standaloneHeader(this,root);
-        else LabStyle.modelHeader(this,root,plus(),this::chooseTheme,()->navigate(DIAGNOSTICS));
+        if(standalone()){
+            LinearLayout bar=new LinearLayout(this);
+            bar.setGravity(Gravity.CENTER_VERTICAL);
+            bar.setPaddingRelative(dp(this,12),dp(this,4),dp(this,16),dp(this,4));
+            bar.setBackgroundColor(BG);
+            bar.addView(CompanionActions.secondary(this,"Back",this::onBackPressed));
+            standaloneTitle=LabStyle.text(this,"",22,INK,true);
+            if(Build.VERSION.SDK_INT>=28)standaloneTitle.setAccessibilityHeading(true);
+            LinearLayout.LayoutParams titleSize=new LinearLayout.LayoutParams(0,-2,1);
+            titleSize.setMarginStart(dp(this,14));
+            bar.addView(standaloneTitle,titleSize);
+            root.addView(bar,-1,-2);
+            LabStyle.divider(this,root);
+            if(Build.VERSION.SDK_INT>=33){
+                standaloneBack=this::onBackPressed;
+                getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT,standaloneBack);
+            }
+        }else LabStyle.modelHeader(this,root,plus(),this::chooseTheme,()->navigate(DIAGNOSTICS));
         FrameLayout content=new FrameLayout(this);root.addView(content,new LinearLayout.LayoutParams(-1,0,1));
         page=new WebView(this);page.setAlpha(0f);page.setBackgroundColor(BG);content.addView(page,-1,-1);
         ProgressBar loading=new ProgressBar(this);loading.setContentDescription("Loading");
@@ -82,9 +104,11 @@ abstract class CompanionLibrary extends AppearanceActivity {
         autoEq=state==null ? getIntent().getBooleanExtra("autoEq",false) : state.getBoolean("autoEq");
         returnToLibrary=state!=null && state.getBoolean("returnToLibrary");
         boolean firstTab=autoEq;
-        navigation=new LinearLayout(this);
-        navigation.setOrientation(LinearLayout.VERTICAL);
-        root.addView(navigation);
+        if(!standalone()){
+            navigation=new LinearLayout(this);
+            navigation.setOrientation(LinearLayout.VERTICAL);
+            root.addView(navigation);
+        }
         drawNavigation();
         setContentView(root);
         WebSettings settings=page.getSettings();settings.setJavaScriptEnabled(true);settings.setAllowFileAccess(false);
@@ -137,17 +161,21 @@ abstract class CompanionLibrary extends AppearanceActivity {
     @Override protected void onResume(){super.onResume();if(away && ready && (grant.linked() || System.currentTimeMillis()-grant.issued()<600000))fetch(false);away=false;}
     private LinearLayout eqMenu;
     private void drawNavigation(){
+        if(standalone()){
+            standaloneTitle.setText(autoEq?"Auto EQ":"Saved library");
+            return;
+        }
         if(eqMenu!=null)((LinearLayout)eqMenu.getParent()).removeView(eqMenu);
         eqMenu=null;
         if(autoEq){
             LinearLayout root=(LinearLayout)navigation.getParent();
-            eqMenu=LabStyle.eqMenu(this,root,TUNING,standalone(),this::navigate);
+            eqMenu=LabStyle.eqMenu(this,root,TUNING,this::navigate);
             root.removeView(eqMenu);
             root.addView(eqMenu,root.indexOfChild((android.view.View)page.getParent()));
         }
         navigation.removeAllViews();
-        LabStyle.nav(this,navigation,autoEq ? TUNING : LAB,standalone(),d->{
-            if(d!=TUNING && d!=LAB && !(standalone() && d==EQ)){navigate(d);return;}
+        LabStyle.nav(this,navigation,autoEq ? TUNING : LAB,d->{
+            if(d!=TUNING && d!=LAB){navigate(d);return;}
             boolean next=d!=LAB;
             if(next==autoEq)return;
             returnToLibrary=false;
@@ -164,7 +192,10 @@ abstract class CompanionLibrary extends AppearanceActivity {
         }else leaveLibrary();
     }
     private void leaveLibrary(){
-        if(returnToLibrary && autoEq){
+        if(standalone()){
+            if(autoEq)finish();
+            else {autoEq=true;drawNavigation();showTab();}
+        }else if(returnToLibrary && autoEq){
             returnToLibrary=false;autoEq=false;drawNavigation();showTab();
         }else super.onBackPressed();
     }
@@ -484,5 +515,9 @@ abstract class CompanionLibrary extends AppearanceActivity {
             }catch(Exception e){message("Invalid EQ draft.");}
         });}
     }
-    @Override protected void onDestroy(){ready=false;targetIO.shutdownNow();updates.shutdownNow();io.shutdownNow();page.removeJavascriptInterface("Phone");page.destroy();super.onDestroy();}
+    @Override protected void onDestroy(){
+        if(Build.VERSION.SDK_INT>=33 && standaloneBack!=null)
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(standaloneBack);
+        ready=false;targetIO.shutdownNow();updates.shutdownNow();io.shutdownNow();page.removeJavascriptInterface("Phone");page.destroy();super.onDestroy();
+    }
 }

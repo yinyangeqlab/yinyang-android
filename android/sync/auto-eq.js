@@ -627,7 +627,7 @@ function renderComparison(saved,parent){
    const destination=choice(exports,'Destination',destinations,standalone?'phone':linkedDevice,update);
    const note=el('small','',exports);note.setAttribute('role','status');
    let plan,files,phonePreset;
-   const open=btn('Open in Phone EQ',()=>Phone.openPhoneEq(phonePreset.name,phonePreset.text),exports);
+   const open=btn(Phone.hasPhoneEq()?'Review in Phone EQ':'Get Phone EQ',()=>Phone.openPhoneEq(phonePreset.name,phonePreset.text),exports);
    open.className='fit-export-open';
    const review=draftButton('Review in Filters',()=>{
      const shared=plan.main?bankText(plan.main,plan.main.filters.length?0:1):'';
@@ -636,7 +636,7 @@ function renderComparison(saved,parent){
    },exports);
    review.className='fit-primary';
    const fileActions=el('div',null,exports);fileActions.className='fit-export-actions';
-   const save=btn('Save TXT',()=>saveFiles(filename,files),fileActions);
+   const save=btn('Save text file',()=>saveFiles(filename,files),fileActions);
    const copy=btn('Copy filters',()=>Phone.copyPeq(files[0].text),fileActions);
    const sign=value=>(value>0?'+':'')+fixed(value,2)+' dB';
    function update(){
@@ -680,7 +680,7 @@ function renderComparison(saved,parent){
      open.disabled=!phonePreset;
      review.disabled=!plan || !files.length;
      save.disabled=!files.length;
-     save.textContent=files.length>1?'Save USR + SPK':'Save TXT';
+     save.textContent=files.length>1?'Save USR + SPK':'Save text file';
      copy.hidden=files.length>1;
      copy.disabled=!files.length;
    }
@@ -720,12 +720,13 @@ function renderComparison(saved,parent){
  };
  if(best>=0){pick(best,best===close?'Best fit and lower boost':'Best fit');if(close!==best)pick(close,'Lower boost, close fit');}
  else el('p',standalone?'Review and copy the calculated Main EQ options below.':'No complete fit can be loaded on this model.',rec);
- const pair=compareFits();
- const compare=btn('Compare best fits in Blind A/B',()=>Phone.compareGeneratedFits(JSON.stringify(pair)),rec);
- compare.disabled=standalone || !pair;
- if(standalone)el('small','Link a Qudelix to audition the fits in Blind A/B.',rec);
- else if(!pair)el('small','Blind A/B needs two distinct fits.',rec);
- else if(!model && !saved.mainOnly)el('small','Blind A/B on the original 5K compares Main PEQ with the current Channel Match fixed.',rec);
+ if(!standalone){
+   const pair=compareFits();
+   const compare=btn('Compare best fits in Blind A/B',()=>Phone.compareGeneratedFits(JSON.stringify(pair)),rec);
+   compare.disabled=!pair;
+   if(!pair)el('small','Blind A/B needs two distinct fits.',rec);
+   else if(!model && !saved.mainOnly)el('small','Blind A/B on the original 5K compares Main PEQ with the current Channel Match fixed.',rec);
+ }
  const all=el('details',null,parent);all.className='all-options';el('summary','All generated options ('+options.length+')',all);
  const picker=choice(all,'Fitter and band limit',options.map((o,i)=>[String(i),o.label+(o.labels.includes('Lower boost')?' · Lower boost':'')]),'0',()=>inspect());
  const variants=el('div',null,all);

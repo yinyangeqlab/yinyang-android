@@ -11,15 +11,15 @@ One companion supports the original Qudelix 5K and the Qudelix 5K Plus. Link one
 
 ## Install or update
 
-In App Manager, choose **YinYangEQ Companion App for Qudelix 5K and 5K Plus** (v0.17.8 · Build 83). The launcher icon is labeled **YYEQ 5K**. Choose **Install…** or **Install update…** to open Android’s installer. Android may ask you to allow App Manager to request installs. Confirm the installation in Android and follow any Play Protect prompts. **Save verified APK** keeps an installer for later. Use **Launch app** to open a verified installed Companion or Phone EQ.
+In App Manager, choose **YinYangEQ Companion App for Qudelix 5K and 5K Plus** (v0.17.9 · Build 84). The launcher icon is labeled **YYEQ 5K**. Choose **Install…** or **Install update…** to open Android’s installer. Android may ask you to allow App Manager to request installs. Confirm the installation in Android and follow any Play Protect prompts. **Save verified APK** keeps an installer for later. Use **Launch app** to open a verified installed Companion or Phone EQ.
 
 App Manager checks each APK’s SHA-256 checksum, package ID, build number, and Yin Yang EQ Lab signature. These checks help protect you if someone uploads a tampered APK. We recommend updating only through App Manager, which also checks for its own updates. Direct downloads from GitHub skip App Manager’s checks.
 
-Choose **System Wide PEQ** in App Manager or download the YinYang Phone EQ APK directly for system-wide equalization of Android media and games. Start Shizuku with wireless debugging, then allow Phone EQ in Shizuku. In the Companion fitter, pick Main EQ, Channel Match, or Paired EQ and choose **Open in Phone EQ**. [Setup and Quve credits](android-playback/)
+Choose **System Wide PEQ** in App Manager or download the YinYang Phone EQ APK directly for system-wide equalization of Android media and games. Start Shizuku with wireless debugging, then allow Phone EQ in Shizuku. To use a Companion fit in the separate Phone EQ app, select **YinYang Phone EQ** as the fit destination, pick Main EQ, Channel Match, or Paired EQ, and choose **Review in Phone EQ**. [Setup and Quve credits](android-playback/)
 
 Companion uses the same five fitting methods as Personal EQ Tuning on the website, including All-Band Fit. It checks for a compatible fitter update when you open Auto EQ online and can generate EQ offline with its bundled fitter. Your measurement and target stay on the device during fitting.
 
-Android lists the three apps as **YYEQ App Manager**, **YYEQ 5K**, and **YYEQ PhoneEQ**. Phone EQ can back up saved presets from **Library**. Companion can back up saved presets and measurements from **Devices → Local library**. Save a backup to a shared folder before uninstalling if you want to restore it later.
+Android lists the three apps as **YYEQ App Manager**, **YYEQ 5K**, and **YYEQ PhoneEQ**. Phone EQ can back up saved presets from **Library**. Companion can back up saved presets and measurements from **Settings → Back up local library**. Save a backup to a shared folder before uninstalling if you want to restore it later.
 
 The unified app uses the original release Companion package. If you have phone-only presets in an earlier app, export them before switching. The separate Plus preview uses a different package. Install the unified app alongside it, link your DAC and import any exported presets you want to keep.
 

@@ -7,11 +7,13 @@ import android.media.*;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
+import java.lang.reflect.Method;
 
 final class BluetoothPages {
     static final String PAIR="android.settings.BLUETOOTH_PAIRING_SETTINGS";
     static final String SAMSUNG_DEVICE="com.samsung.settings.DEVICE_PROFILES_SETTINGS";
     static final String DEVICE="android.settings.BLUETOOTH_DEVICE_DETAIL_SETTINGS";
+    private static final Method DEVICE_CONNECTED=findConnectionMethod();
     static BluetoothAdapter adapter(Context c){
         BluetoothManager manager=c.getSystemService(BluetoothManager.class);return manager==null?null:manager.getAdapter();
     }
@@ -56,6 +58,38 @@ final class BluetoothPages {
         if(hasAudioOutput(c,address,plus))return "Paired · Audio connected";
         return Build.VERSION.SDK_INT>=28?"Paired · No Bluetooth audio":"Paired";
     }
+    private static Method findConnectionMethod(){
+        if(Build.VERSION.SDK_INT<36 || Build.VERSION.SDK_INT_FULL<=Build.VERSION_CODES_FULL.BAKLAVA)return null;
+        // The public 36.1 method is newer than the SDK 36 build tools pinned for this app.
+        try{return BluetoothDevice.class.getMethod("isConnected",int.class);}
+        catch(NoSuchMethodException | SecurityException unavailable){return null;}
+    }
+
+    private static Boolean deviceLink(BluetoothDevice device){
+        if(DEVICE_CONNECTED!=null)try{
+            return Boolean.TRUE.equals(DEVICE_CONNECTED.invoke(device,BluetoothDevice.TRANSPORT_BREDR))
+                    || Boolean.TRUE.equals(DEVICE_CONNECTED.invoke(device,BluetoothDevice.TRANSPORT_LE));
+        }catch(ReflectiveOperationException | SecurityException unavailable){
+            // Older Bluetooth stacks can still report Bluetooth audio outputs.
+        }
+        return null;
+    }
+
+    enum ConnectionState{
+        CONNECTED("Connected",true), DISCONNECTED("Disconnected",false),
+        AUDIO_CONNECTED("Audio connected",true), AUDIO_UNAVAILABLE("No Bluetooth audio",false);
+
+        final String label;
+        final boolean connected;
+        ConnectionState(String label,boolean connected){this.label=label;this.connected=connected;}
+    }
+
+    static ConnectionState deviceConnection(Context context,BluetoothDevice device,String audioAddress,boolean plus){
+        Boolean connected=deviceLink(device);
+        if(connected!=null)return connected?ConnectionState.CONNECTED:ConnectionState.DISCONNECTED;
+        return hasAudioOutput(context,audioAddress,plus)?ConnectionState.AUDIO_CONNECTED:ConnectionState.AUDIO_UNAVAILABLE;
+    }
+
     private static boolean hasAudioOutput(Context c,String address,boolean plus){
         AudioManager manager=c.getSystemService(AudioManager.class);
         if(manager!=null)for(AudioDeviceInfo d:manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)){

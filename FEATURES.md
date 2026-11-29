@@ -2,7 +2,7 @@
 
 ## Connect your DAC
 
-Link one Qudelix 5K or 5K Plus. The companion checks the model before opening device-specific controls. Its Device, Audio, EQ and Sync screens share five themes. Open **Theme** to choose Blue, AMOLED black, Light, Green or the website-inspired **YinYangEQ theme**.
+On Companion Home, choose a Qudelix 5K or 5K Plus to link it. The companion checks the model before opening device-specific controls. The selected device’s card shows **Open EQ** when connected and **Reconnect** when disconnected. Use **Switch device** to see the Bluetooth and USB choices. The Bluetooth list shows each paired Qudelix’s full address and connection status. In Home, use **Settings → Theme** to change the appearance.
 
 ## Edit and fit EQ
 
@@ -18,7 +18,7 @@ In **Auto EQ**, search the site headphone index, choose a saved measurement, or 
 
 Choose the preset sections and destination to see the Main EQ preamp, left and right gain at 1 kHz, and estimated peak headroom beside RMS. Generated exports aim for 2 dB of headroom within the format and device limits. Select a Qudelix model to export its hardware banks.
 
-On the Devices screen, **Use Auto EQ without a device** opens the generator before you link a DAC. Fitting local files works offline. Internet access is needed to load website catalog curves and rankings.
+On Companion Home, **Generate EQ** opens Auto EQ without a DAC. Fitting local files works offline. Internet access is needed to load website catalog curves and rankings. From the results, **Review in Phone EQ** opens a fit in the separate Phone EQ app, and **Save text file** exports it.
 
 ## Audio and presets
 

@@ -47,15 +47,6 @@ final class CompanionLocalBackup {
         return result;
     }
 
-    boolean hasEntries() {
-        for (String scope : scopes()) {
-            if (!store(scope, MEASUREMENTS).getAll().isEmpty()) return true;
-            if (store(scope, PAIRS).getAll().keySet().stream().anyMatch(key -> key.startsWith("pair/"))) return true;
-            if (store(scope, PLUS).getAll().keySet().stream().anyMatch(key -> key.startsWith("preset:"))) return true;
-        }
-        return false;
-    }
-
     byte[] exportLibrary() throws IOException, JSONException {
         JSONObject workspaces = new JSONObject();
         for (String scope : scopes()) {

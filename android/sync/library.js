@@ -60,11 +60,11 @@ function showTab(autoEq){
  if(active!==next){stopJob();active=next;draw();window.scrollTo(0,0);}
 }
 function draw(){
- main.replaceChildren();main.className=active==='Auto EQ'?'auto-eq':'sync';el('h1',active);
+ main.replaceChildren();main.className=active==='Auto EQ'?'auto-eq':'sync';
+ if(!standalone)el('h1',active);
 
  const msg=el('p','');msg.id='status';msg.setAttribute('role','status');
  if(active==='Auto EQ'){
-   if(standalone)el('p','Generate and copy filters on this phone. Link a Qudelix in Device to use its controls.').className='standalone-note';
    fitForm();
    if(linked){
      const browse=btn('Browse saved EQs and channel matches',()=>{

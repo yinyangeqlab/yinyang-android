@@ -177,15 +177,18 @@ final class LabStyle {
         header(a,parent,a::chooseTheme,null,"Yin Yang EQ",true);
     }
     private static String buildLabel;
-    static void addBuildLabel(Activity a,LinearLayout parent,int endPadding){
+    static String buildVersion(Activity a){
         if(buildLabel==null){
             try{
                 PackageInfo info=a.getPackageManager().getPackageInfo(a.getPackageName(),0);
                 long code=Build.VERSION.SDK_INT>=28?info.getLongVersionCode():info.versionCode;
                 buildLabel="v"+info.versionName+" · Build "+code;
-            }catch(PackageManager.NameNotFoundException e){return;}
+            }catch(PackageManager.NameNotFoundException e){return "";}
         }
-        TextView version=text(a,buildLabel,12,MUTED,false);
+        return buildLabel;
+    }
+    static void addBuildLabel(Activity a,LinearLayout parent,int endPadding){
+        TextView version=text(a,buildVersion(a),12,MUTED,false);
         version.setGravity(Gravity.END);
         version.setPaddingRelative(0,dp(a,4),dp(a,endPadding),0);
         parent.addView(version,-1,-2);

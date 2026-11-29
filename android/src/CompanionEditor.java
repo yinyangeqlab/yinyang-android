@@ -290,7 +290,7 @@ final class CompanionEditor {
         browse.setMinHeight(dp(c,48));
         browse.setEnabled(canLoad);
         actions.addView(browse,part());
-        Button save=CompanionActions.buttonForSize(c,"Save preset…",true,()->{
+        Button save=CompanionActions.buttonForSize(c,"Save preset…",false,()->{
             android.widget.PopupMenu menu=new android.widget.PopupMenu(c,actions.getChildAt(1));
             boolean hardwareReady=Boolean.TRUE.equals(actions.getChildAt(1).getTag());
             menu.getMenu().add(device).setEnabled(hardwareReady).setOnMenuItemClickListener(item->{saveDevice.run();return true;});
@@ -333,11 +333,16 @@ final class CompanionEditor {
             boolean known=enabled>=0 && supported;
             boolean on=known && (enabled&mask)!=0;
             String state=known?(on?"On":"Off"):"—";
-            Button button=CompanionActions.buttonForSize(c,labels[i]+"\n"+state,on,()->toggle.accept(action));
+            String caption=labels[i]+"\n"+state;
+            Button button=CompanionActions.buttonForSize(c,caption,false,()->toggle.accept(action));
+            int stateColor=ready && on?BLUE:MUTED;
+            android.text.SpannableString text=new android.text.SpannableString(caption);
+            text.setSpan(new android.text.style.ForegroundColorSpan(stateColor),labels[i].length()+1,caption.length(),0);
+            button.setText(text);
             button.setGravity(Gravity.CENTER);
             button.setMinHeight(dp(c,68));
             button.setPadding(dp(c,2),dp(c,6),dp(c,2),dp(c,6));
-            button.setCompoundDrawablesRelative(null,iconDrawable(c,POWER,on?BLUE:MUTED,18),null,null);
+            button.setCompoundDrawablesRelative(null,iconDrawable(c,POWER,stateColor,18),null,null);
             button.setCompoundDrawablePadding(dp(c,2));
             button.setContentDescription(labels[i]+" "+(known?state:supported?"state unavailable":"unavailable in this mode"));
             button.setEnabled(ready && known);
@@ -345,7 +350,9 @@ final class CompanionEditor {
             if(i>0)size.setMarginStart(dp(c,4));
             row.addView(button,size);
         }
-        parent.addView(row);
+        LinearLayout.LayoutParams spacing=new LinearLayout.LayoutParams(-1,-2);
+        spacing.bottomMargin=dp(c,8);
+        parent.addView(row,spacing);
     }
 
     static void presetRow(LinearLayout parent,String label,boolean ready,Runnable open,Runnable manage) {
