@@ -1012,16 +1012,13 @@ class PlaybackActivity : Activity() {
 
     private fun describeGain(preset: EqPreset, mode: PresetPlaybackMode): String = buildString {
         val active = mode.config(preset).preset
-        val gain = PlaybackGain.estimate(active)
+        val gain = PlaybackGain.forPlayback(active)
         fun signed(db: Double) = String.format(Locale.getDefault(), "%+.2f dB", db)
         val fit = preset.fit
-        val rms = when (mode) {
-            PresetPlaybackMode.MAIN -> fit?.mainRms
-            PresetPlaybackMode.CHANNEL -> null
-            PresetPlaybackMode.BOTH -> fit?.stereoRms
-        }
+        val stereoRms = if (mode == PresetPlaybackMode.BOTH) fit?.stereoRms else null
+        val rms = if (mode == PresetPlaybackMode.CHANNEL) null else stereoRms ?: fit?.mainRms
         if (rms != null) {
-            val label = if (mode == PresetPlaybackMode.MAIN) "Main EQ RMS" else "Stereo RMS"
+            val label = if (stereoRms == null) "Main EQ RMS" else "Stereo RMS"
             appendLine(String.format(Locale.getDefault(), "%s  %.3f dB", label, rms))
         }
         val preamp = if (mode == PresetPlaybackMode.CHANNEL) "—" else signed(active.commonPreampDb)
@@ -1029,6 +1026,7 @@ class PlaybackActivity : Activity() {
         appendLine("Gain at 1 kHz  L ${signed(gain.leftDb)} / R ${signed(gain.rightDb)}")
         append(String.format(Locale.getDefault(), "Est. peak headroom  %.2f dB · 48 kHz", gain.headroomDb))
         if (active.gain.outputDb != 0.0) append("\nPost-filter gain  ${signed(active.gain.outputDb)}")
+        if (gain.protectionDb != 0.0) append("\nClipping protection  ${signed(gain.protectionDb)}")
     }
 
     private fun describeFilters(preset: EqPreset): String = buildString {

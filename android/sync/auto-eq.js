@@ -593,15 +593,14 @@ function renderComparison(saved,parent){
    const box=el('article',null,parent);box.className='candidate-detail';
    el('h3',opt.label,box);
    const kpis=el('div',null,box);kpis.className='fit-kpis';
-   function metric(label,value){
+   function metric(name,value){
      const col=el('div',null,kpis);
-     el('small',label,col);
-     return el('b',value,col);
+     return {label:el('small',name,col),value:el('b',value,col)};
    }
-   metric(c?'Stereo RMS':'Main EQ RMS',fixed(c?c.rms:opt.rms,3)+' dB');
-   const preamp=metric('Main EQ preamp','—');
-   const gain=metric('Gain at 1 kHz','—');
-   const headroom=metric('Est. peak headroom','—');
+   const rms=metric('Fit RMS','—');
+   const {value:preamp}=metric('Main EQ preamp','—');
+   const {value:gain}=metric('Gain at 1 kHz','—');
+   const {value:headroom}=metric('Est. peak headroom','—');
    const activeFilters=c?result.user[c.ui].filters:opt.filters;
    const corrected=Array.from({length:241},(_,i)=>{const hz=20*1000**(i/240);
      return [hz,Curves.at(saved.raw,hz)+activeFilters.reduce((v,f)=>v+Curves.response(hz,f,48000),0)];});
@@ -642,6 +641,9 @@ function renderComparison(saved,parent){
    const sign=value=>(value>0?'+':'')+fixed(value,2)+' dB';
    function update(){
      const mode=type.value, device=destination.value, phone=device==='phone';
+     const stereoRms=mode==='both'?c?.rms:undefined;
+     rms.label.textContent=mode==='match'?'Fit RMS':stereoRms===undefined?'Main EQ RMS':'Stereo RMS';
+     rms.value.textContent=mode==='match'?'—':fixed(stereoRms??opt.rms,3)+' dB';
      open.hidden=!phone;
      review.hidden=standalone || device!==linkedDevice;
      plan=null;files=[];phonePreset=null;
@@ -655,7 +657,7 @@ function renderComparison(saved,parent){
          }:null);
          if(phone){
            phonePreset=phoneFitPreset(saved,opt,text,{...(mode!=='match'?{mainRms:opt.rms}:{}),
-             ...(mode==='both' && c?{stereoRms:c.rms}:{})});
+             ...(stereoRms===undefined?{}:{stereoRms})});
            text=phonePreset.text;
          }
          files=[{name:base,text}];

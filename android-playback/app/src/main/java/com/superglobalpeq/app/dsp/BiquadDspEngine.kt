@@ -8,6 +8,7 @@ import com.superglobalpeq.app.model.SwapPosition
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.exp
+import kotlin.math.floor
 import kotlin.math.ln
 import kotlin.math.log10
 import kotlin.math.max
@@ -256,15 +257,30 @@ object FrequencyResponseCalculator {
     }
 }
 
-internal data class PlaybackGain(val leftDb: Double, val rightDb: Double, val headroomDb: Double) {
+internal data class PlaybackGain(
+    val leftDb: Double,
+    val rightDb: Double,
+    val headroomDb: Double,
+    val protectionDb: Double = 0.0
+) {
     companion object {
-        fun estimate(preset: EqPreset): PlaybackGain {
-            val rate = PHONE_DSP_RATE.toDouble()
+        private const val MIN_HEADROOM_DB = 0.5
+        private const val TARGET_HEADROOM_DB = 2.0
+
+        fun forPlayback(preset: EqPreset, rate: Double = PHONE_DSP_RATE.toDouble()): PlaybackGain {
+            val gain = estimate(preset, rate)
+            if (gain.headroomDb >= MIN_HEADROOM_DB) return gain
+            val cut = floor((gain.headroomDb - TARGET_HEADROOM_DB + 1e-8) * 10) / 10
+            return PlaybackGain(gain.leftDb + cut, gain.rightDb + cut, gain.headroomDb - cut, cut)
+        }
+
+        fun estimate(preset: EqPreset, rate: Double = PHONE_DSP_RATE.toDouble()): PlaybackGain {
             val common = preset.commonBands.filter { it.enabled }
             fun channel(preamp: Double, bands: List<PeqBand>): Pair<Double, Double> {
                 val chain = common + bands.filter { it.enabled }
                 val coeffs = chain.map { BiquadCoefficients.fromBand(it, rate) }
                 val gain = preset.commonPreampDb + preamp + preset.gain.outputDb
+                if (coeffs.isEmpty()) return gain to gain
                 fun level(hz: Double): Double {
                     val w = 2 * PI * hz / rate
                     val c = cos(w)
@@ -341,6 +357,7 @@ class StereoPeqProcessor(private val sampleRate: Double = 48000.0) {
 
     fun updateConfig(config: ActiveDspConfig) {
         val preset = config.preset
+        val protection = if (config.bypass) 0.0 else PlaybackGain.forPlayback(preset, sampleRate).protectionDb
         val common = preset.commonBands.filter { it.enabled }.map {
             BiquadCoefficients.fromBand(it, sampleRate)
         }.toTypedArray()
@@ -358,7 +375,7 @@ class StereoPeqProcessor(private val sampleRate: Double = 48000.0) {
             commonPreampLinear = dbToLinear(preset.commonPreampDb),
             leftPreampLinear = dbToLinear(preset.leftPreampDb),
             rightPreampLinear = dbToLinear(preset.rightPreampDb),
-            outputGainLinear = dbToLinear(preset.gain.outputDb),
+            outputGainLinear = dbToLinear(preset.gain.outputDb + protection),
             commonCoeffs = common,
             leftCoeffs = left,
             rightCoeffs = right

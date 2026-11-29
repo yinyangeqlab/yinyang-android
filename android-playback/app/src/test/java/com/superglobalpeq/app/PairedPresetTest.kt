@@ -11,6 +11,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import java.io.IOException
+import kotlin.math.abs
+import kotlin.math.log10
+import kotlin.math.sin
 
 class PairedPresetTest {
     @Test fun classifiesMainChannelAndPairedExports() {
@@ -196,5 +199,38 @@ class PairedPresetTest {
     @Test fun exportFilenameKeepsOneExtensionAndRemovesPathSeparators() {
         assertEquals("Fit-Left.txt", PresetInput.exportFilename("Fit/Left.TXT"))
         assertEquals("Phone EQ preset.txt", PresetInput.exportFilename("..."))
+    }
+
+    @Test fun protectsPlaybackWhenAnImportedPairOnlyHasHeadroomTogether() {
+        val imported = PresetInput.parse(
+            """
+            Channel: L R
+            Preamp: -4 dB
+            Filter 1: ON PK Fc 1000 Hz Gain 9 dB Q 1
+            Channel: L
+            Preamp: -8 dB
+            Channel: R
+            Preamp: -9 dB
+            """.trimIndent(), "Paired APO export"
+        ).preset
+        val main = PresetPlaybackMode.MAIN.config(imported)
+        val raw = PlaybackGain.estimate(main.preset)
+        assertEquals(-5.0, raw.headroomDb, 1e-8)
+        val protected = PlaybackGain.forPlayback(main.preset)
+        assertEquals(-7.0, protected.protectionDb, 1e-8)
+        assertEquals(2.0, protected.headroomDb, 1e-8)
+        val paired = PresetPlaybackMode.BOTH.config(imported)
+        assertEquals(PlaybackGain.estimate(paired.preset), PlaybackGain.forPlayback(paired.preset))
+        val match = PresetPlaybackMode.CHANNEL.config(imported)
+        assertEquals(PlaybackGain.estimate(match.preset), PlaybackGain.forPlayback(match.preset))
+        val processor = StereoPeqProcessor()
+        processor.updateConfig(main)
+        val amplitude = 32760
+        val samples = ShortArray(4800 * 2) { i -> (amplitude * sin((i / 2) * 2 * Math.PI / 48)).toInt().toShort() }
+        processor.processInterleavedPcm16(samples, samples.size)
+        for (ear in 0..1) {
+            val peak = (samples.size - 96 + ear until samples.size step 2).maxOf { abs(samples[it].toInt()) }
+            assertEquals(protected.leftDb, 20 * log10(peak / amplitude.toDouble()), .004)
+        }
     }
 }
