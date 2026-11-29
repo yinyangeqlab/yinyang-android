@@ -36,7 +36,7 @@ public final class MainActivity extends Activity {
     private ArrayList<String> pendingBatchExport;
     private static final int SAVE_APK = 24;
     private static final int SAVE_APKS = 25;
-    static final String PUBLIC_TITLE = "YingYangEQ App Manager";
+    static final String PUBLIC_TITLE = "YinYangEQ App Manager";
     private static final int INK = 0xffedf3f7, AQUA = 0xff58d8c9, MUTED = 0xffb5c7ca;
 
     public void onCreate(Bundle saved) {
@@ -100,8 +100,10 @@ public final class MainActivity extends Activity {
         if (!UpdateChannel.PRIVATE) {
             TextView installNote = label(
                 "App Manager checks each APK’s checksum, app ID, build number, "
-                    + "and Yin Yang EQ Lab signature. Android asks you to confirm each install. "
-                    + "Play Protect may scan the app.",
+                    + "and Yin Yang EQ Lab signature. These checks help protect you if someone uploads "
+                    + "a tampered APK. We recommend updating only through App Manager. Direct downloads "
+                    + "from GitHub skip App Manager’s checks.\n\n"
+                    + "Android asks you to confirm each install. Play Protect may scan the app.",
                 14, MUTED, false);
             installNote.setPadding(0, dp(16), 0, 0);
             page.addView(installNote);

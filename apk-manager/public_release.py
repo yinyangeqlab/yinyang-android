@@ -25,7 +25,7 @@ PHONE_EQ = "com.yinyangeq.android.playback"
 PHONE_EQ_ASSET = "YinYang-Phone-EQ.apk"
 PHONE_EQ_MANIFEST = ROOT.parent / "android-playback/app/src/main/AndroidManifest.xml"
 COMPANION_TITLE = "YinYangEQ Companion App for Qudelix 5K and 5K Plus"
-MANAGER_TITLE = "YingYangEQ App Manager"
+MANAGER_TITLE = "YinYangEQ App Manager"
 MANAGER_LAUNCHER_LABEL = "YYEQ App Manager"
 PHONE_EQ_TITLE = "System Wide PEQ"
 COMPANION_DOWNLOAD_NAME = "YinYangEQ Q5K Companion App.apk"
@@ -114,7 +114,7 @@ def build_apk(app, key, password, pin, output):
                              launcherLabel=application_label(PHONE_EQ_MANIFEST), minSdk=33))
             (work / "assets/release-feed.json").write_text(json.dumps(dict(public=True, endpoint=ENDPOINT, apps=pins)))
         if app_id == MANAGER:
-            code, version = "32", "1.6.10"
+            code, version = "33", "1.6.11"
         else:
             versions = re.search(r"--version-code (\d+) --version-name ([\d.]+)", (source / "build.sh").read_text())
             code, version = versions.groups()
