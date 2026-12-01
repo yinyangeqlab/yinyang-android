@@ -29,7 +29,7 @@ const web=(await build({...opts,entryPoints:[path.join(site,'lib/autoeq.worker.t
  b.onResolve({filter:/^\/vendor\/peqdb-autoeq\/autoeq-wasm.mjs$/},()=>({path:'wasm',namespace:'reference'}));
  b.onLoad({filter:/.*/,namespace:'reference'},()=>({contents:"import factory from 'engine';import wasmBinary from 'bytes';export default opts=>factory({...opts,wasmBinary,locateFile:name=>'https://library.invalid/'+name});",resolveDir:site}));
 }}]})).outputFiles[0].text;
-const {exportFitRms}=await import('data:text/javascript;base64,'+Buffer.from((await build({...opts,stdin:{contents:"export {exportFitRms} from './lib/preference-finalize'",resolveDir:site}})).outputFiles[0].text).toString('base64'));
+const {levelMatchedExportFit,weightAt,correction,automaticChannelCorrection,fitGrid}=await import('data:text/javascript;base64,'+Buffer.from((await build({...opts,stdin:{contents:"export {levelMatchedExportFit,weightAt} from './lib/preference-finalize';export {correction} from './lib/autoeq-fit';export {automaticChannelCorrection} from './lib/channel-balance';export {fitGrid} from './lib/peqdb-engine';",resolveDir:site}})).outputFiles[0].text).toString('base64'));
 async function bundle(contents, root=site) {
  const compiled = await build({...opts, stdin:{contents,resolveDir:root}, tsconfig:path.join(root,'tsconfig.json')});
  return import('data:text/javascript;base64,'+Buffer.from(compiled.outputFiles[0].text).toString('base64'));
@@ -132,14 +132,25 @@ try {
   if(match)assert.ok(result.matches.some(candidate=>candidate.label.startsWith('All-Band Fit')));
   for(const option of baseFits){
    const {results:[ref]}=await w.run({id:1,request:{raw,targets:[target],kind:'export',method:option.method,bands:option.bands,headphoneType:option.method==='peqdb-smoothed'?type:undefined,sampleRate:48000}});
-   assert.deepEqual(option.filters,ref.filters);assert.equal(option.preamp,ref.preamp);assert.equal(option.rms,exportFitRms(raw,target,ref.filters));
+   assert.deepEqual(option.filters,ref.filters);assert.equal(option.preamp,ref.preamp);assert.equal(option.rms,levelMatchedExportFit(raw,target,ref.filters).rms);
    assert.equal(ref.engine,option.method==='joint'?'joint':option.method.startsWith('peqdb')?'peqdb':'legacy');
   }
+  // Stereo error is weighted like website Tuning and measured after removing one overall level shared by both ears, on the rounded device filters.
+  const weights=fitGrid.flatMap(hz=>[weightAt(hz),weightAt(hz)]),total=weights.reduce((a,w)=>a+w,0);
+  const wanted=correction(raw,target,'export').map(p=>p[1]);
+  const delta=fitGrid.map(hz=>match?automaticChannelCorrection(hz,match.leftPoints,match.rightPoints,match.leftLevelDb,match.rightLevelDb):0);
+  const along=filters=>fitGrid.map(hz=>filters.reduce((db,f)=>db+curves.response(hz,f,48000),0));
   for(const fit of result.ranked){
    const main=result.user[fit.ui].filters.length;
    const channel=Math.max(...result.matches[fit.mi].channels.map(c=>c.filters.length));
    assert.ok(plus?main<=30 && Math.max(0,main-10)+channel<=20:main<=10 && channel<=10);
+   const [l,r]=result.matches[fit.mi].channels,balance=(Math.round(10*l.preamp)-Math.round(10*r.preamp))/20;
+   const u=along(result.user[fit.ui].filters),ml=along(l.filters),mr=along(r.filters);
+   const errors=wanted.flatMap((w,i)=>[w-u[i]+delta[i]-ml[i]-balance,w-u[i]-delta[i]-mr[i]+balance]);
+   const offset=errors.reduce((a,e,i)=>a+weights[i]*e,0)/total;
+   closeDb(fit.rms,Math.sqrt(errors.reduce((a,e,i)=>a+weights[i]*(e-offset)**2,0)/total),1e-9);
   }
+  console.log('PASS',type,'weighted stereo fit error uses one shared overall level for',result.ranked.length,'device pairs');
   for(const [index,option] of result.options.entries()){
    const fit=result.ranked.find(row=>result.user[row.ui].index===index);
    const main=fit?result.user[fit.ui]:option;

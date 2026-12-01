@@ -778,7 +778,7 @@ function renderComparison(saved,parent){
    const score=el('span',null,b);el('strong',fixed(item.score,3)+' dB',score);
    el('small',item.winner?'Stereo RMS':standalone?'Main EQ RMS':'Device limit · Main EQ RMS',score);
  }
- if(!standalone && levels.some(item=>!item.winner))el('small','Device limit rows show Main EQ error at a fixed 1 kHz reference. A compatible fit is required to load EQ on the device.',budget);
+ if(!standalone && levels.some(item=>!item.winner))el('small','Device limit rows show Main EQ error only. A compatible fit is required to load EQ on the device.',budget);
  const rec=pane(parent,'Recommendations');
  parent.insertBefore(rec,budget);
  if(!standalone){
@@ -813,7 +813,7 @@ function renderComparison(saved,parent){
  }
  all.ontoggle=()=>{if(all.open && !variants.children.length)inspect();};
  if(best>=0){const note=pane(parent,'Choosing between the two'),b=result.ranked[best],h=result.ranked[close];
-  el('p','Companion’s stereo RMS includes overall level differences. Website Personal EQ Tuning aligns the overall level before scoring. Correcting a narrow peak or dip can take more boost.',note);
+  el('p','Fit error compares the shape with the overall level aligned, as in website Personal EQ Tuning. The export sets the final level. Correcting a narrow peak or dip can take more boost.',note);
   el('p','Lower boost, close fit keeps the error within '+fixed(result.windowDb)+' dB RMS of the best and minimizes the highest combined Main EQ and Channel Match boost on either ear. Lower boost usually needs less preamp reduction.',note);
   el('p',best===close?'One preset meets both goals for these curves.':'The lower-boost choice saves '+fixed(b.peak-h.peak)+' dB of peak boost for '+fixed(h.rms-b.rms,3)+' dB more error. Try both on the same passage at matched volume and choose the one you prefer.',note);
  }

@@ -6,7 +6,7 @@ import {correction} from './autoeq-fit';
 import {at,fitGrid,createEngine} from './peqdb-engine';
 import {response} from './autoeq';
 import {automaticChannelCorrection} from './channel-balance';
-import {peakBoost} from './preference-finalize';
+import {levelMatchedExportFit,peakBoost,weightAt} from './preference-finalize';
 import wasmFactory from 'production-wasm';
 import bytes from 'production-bytes';
 
@@ -31,6 +31,7 @@ function combinedPeak(a,b) {
   return peak;
 }
 const gainOK=db=>Number.isFinite(db)&&Math.abs(db)<=24;
+const bandWeights=fitGrid.map(weightAt);
 export async function search({raw,target,match,plus,type,allBand=false},progress=()=>{}){
   const includeAllBand=allBand===true;
   const fitCount=includeAllBand?WEB_FIT_CANDIDATE_COUNT:FIT_CANDIDATE_COUNT;
@@ -51,10 +52,14 @@ export async function search({raw,target,match,plus,type,allBand=false},progress
     const [l,r]=custom.channels;addMatch(l.filters,r.filters,l.preampDb,r.preampDb,'Saved channel match');
   }else if(auto){addMatch([],[],Math.min(0,2*center),Math.min(0,-2*center),'Level match');}
   else addMatch([],[],0,0,'No channel correction');
-  const siteFits=await collectEqCandidates(async req=>(await runner(req)).results,raw,target,new AbortController().signal,
-    n=>progress('Main EQ '+n+' / '+fitCount),type,includeAllBand);
+  // Score each Main EQ like website Tuning: how closely its shape follows the target once the overall level is aligned.
+  // Export gain sets the overall level, so a constant offset is not a fit error.
+  const levelMatched=fit=>({...fit,rms:levelMatchedExportFit(raw,target,fit.filters).rms});
+  const siteFits=(await collectEqCandidates(async req=>(await runner(req)).results,raw,target,new AbortController().signal,
+    n=>progress('Main EQ '+n+' / '+fitCount),type,includeAllBand)).map(levelMatched);
   const awards=recommendCandidates(siteFits,{raw,target}),general=recommendCandidates(siteFits);
-  const variants=awards.lowerBoost?.reducedBoost?[...siteFits,awards.lowerBoost]:siteFits;
+  const lowerBoost=awards.lowerBoost?.reducedBoost?levelMatched(awards.lowerBoost):awards.lowerBoost;
+  const variants=lowerBoost?.reducedBoost?[...siteFits,lowerBoost]:siteFits;
   const options=[];
   for(const result of variants){
     const {method,bands}=result;
@@ -64,7 +69,7 @@ export async function search({raw,target,match,plus,type,allBand=false},progress
     const filters=quantize(result.filters,plus),index=options.length;
     const labels=[];
     if(result===awards.bestError)labels.push('Target match');
-    if(result===awards.lowerBoost)labels.push('Lower boost');
+    if(result===lowerBoost)labels.push('Lower boost');
     if(result===general.recommended)labels.push('Recommended');
     if(Math.abs(result.preamp-awards.leastHeadroom.preamp)<.05)labels.push('Least preamp reduction');
     options.push({label:fitterLabel(result), method,bands,labels,rms:result.rms,preamp:result.preamp,filters:result.filters,fallback:result.fallbackReason||''});
@@ -81,13 +86,16 @@ export async function search({raw,target,match,plus,type,allBand=false},progress
     const q=u.filters.length,l=m.left.length,r=m.right.length;
     if(plus && Math.max(0,q-10)+Math.max(l,r)>20)continue;
     // A saved custom correction is the reference for that stage. Preserve it byte-for-byte after hardware quantization.
-    let loss=0;
+    let sum=0,squares=0,total=0;
     for(let i=0;i<wanted.length;i++){
       const common=wanted[i]-u.y[i];
       const left=common+(custom?0:delta[i]-m.l[i]),right=common+(custom?0:-delta[i]-m.r[i]);
-      loss+=left*left+right*right;
+      const weight=bandWeights[i];
+      sum+=weight*(left+right);squares+=weight*(left*left+right*right);total+=2*weight;
     }
-    const rms=Math.sqrt(loss/(2*wanted.length));
+    // Remove one overall level shared by both ears, weighting frequencies like website Tuning. Left/right balance errors still count.
+    const offset=sum/total;
+    const rms=Math.sqrt(Math.max(0,squares/total-offset*offset));
     if(!Number.isFinite(rms))throw Error('Invalid fit response.');
     const peak=Math.max(combinedPeak(u.spectrum,m.ls),combinedPeak(u.spectrum,m.rs));
     ranked.push({rms,peak,count:q+l+r,ui,mi});
