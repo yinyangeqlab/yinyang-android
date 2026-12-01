@@ -71,6 +71,46 @@ function choice(parent,label,items,key,change){
  for(const [id,title] of items){const o=el('option',title,s);o.value=id;o.selected=id===key;}
  s.onchange=()=>change(s.value);return s;
 }
+function groupedChoice(parent,label,groups,key,change){
+ const l=el('label',label,parent),s=el('select',null,l);
+ for(const [title,items] of groups){
+   const group=el('optgroup',null,s);group.label=title;
+   for(const [id,name] of items){const o=el('option',name,group);o.value=id;o.selected=id===key;}
+ }
+ s.onchange=()=>change(s.value);return s;
+}
+// Computer app formats use the website exporter (site/lib/platform-eq-export.ts, update242) unchanged.
+const computerFormats=['equalizerapo','peace','easy-effects-json','easyeffects','soundsource','apomac'];
+// Import guidance matches site/components/eq-export-controls.tsx (update242).
+const computerFormatHelp={
+ equalizerapo:'Load this TXT in the Equalizer APO Configuration Editor as an Include.',
+ peace:'Load this TXT as a separate Include in Equalizer APO alongside Peace. Direct import in Peace is pending verification.',
+ 'easy-effects-json':'In Easy Effects, open Output → Presets → Import and select the JSON.',
+ easyeffects:'In the Easy Effects Equalizer, use Import APO for this shared stereo EQ.',
+ soundsource:'In SoundSource, open Headphone EQ → Add Other Profile. This format supports Main EQ only. Mac import verification is pending.',
+ apomac:'In APOMac, choose File → Import. Mac import verification is pending.',
+};
+const formatSupports=(device,mode)=>!computerFormats.includes(device) || PlatformExports.supportsContents(device,mode);
+// Website file names append up to 31 characters ("-channel-match-easyeffects.json") within Android's 90-character limit.
+function computerBasename(name){
+ if(name.length<=59)return name;
+ const cut=name.slice(0,58).replace(/[\uD800-\uDBFF]$/,''),space=cut.lastIndexOf(' ');
+ return (space>30?cut.slice(0,space):cut).replace(/[\s·-]+$/u,'')+'…';
+}
+function computerExport(mode,device,option,ears,basename){
+ // Main EQ keeps the website fit's full precision. Channel Match uses the generated left/right banks.
+ const fit=mode==='match'?undefined:{
+   engine:option.method==='joint'?'joint':/^peqdb/.test(option.method) && !option.fallback?'peqdb':'legacy',
+   engineVersion:'yyeq-companion-fitter-v1',bands:option.bands,method:option.method,priority:'close',
+   filters:option.filters,preamp:option.preamp,peakBoost:0,rms:option.rms,
+ };
+ const match=mode==='main'?undefined:{channels:ears.map(ear=>({preampDb:ear.preamp,filters:ear.filters}))};
+ const built=PlatformExports.buildPlatformEq({contents:mode,destination:device,model:'5k',fit,match,mainLimit:Infinity},basename);
+ return {...built,files:built.files.map(file=>{
+   const ext=/\.json$/.test(file.filename)?'json':'txt';
+   return {name:file.filename.slice(0,-(ext.length+1)),text:file.text,ext};
+ })};
+}
 function pickFile(parent,title,current,change,{disabled=false,stereo=false}={}){
  const wrap=el('div',null,parent),label=el('label',null,wrap);label.className='curve-upload';
  label.setAttribute('aria-disabled',String(disabled));
@@ -342,6 +382,7 @@ function renderTargetLookup(parent){
  let list;
  function renderRankControls(){
    rankArea.replaceChildren();
+   if(host==='phone-eq'){rankOrder='global';return;}
    segments(rankArea,'Rank targets by',[['global','Global rank'],['personal','Personal rank']],rankOrder,value=>{
      rankOrder=value;renderRankControls();
      resultsForSearch(list);list.scrollTop=0;
@@ -446,7 +487,7 @@ function fitForm(){
      if(localChoice)try{candidate=JSON.parse(Phone.phoneMeasurement(localChoice));}catch{}
    }else return;
    const attachment=measurementSource!=='search';
-   if(attachment)el('small',linked && library.writable && online()?'Using this measurement saves it on this phone and uploads it to My Collection with your approved Sync link.':'This file stays on this phone. Link a browser with upload permission in Sync to save it to My Collection later.',input);
+   if(attachment)el('small',host==='phone-eq'?'This file stays on this phone.':linked && library.writable && online()?'Using this measurement saves it on this phone and uploads it to My Collection with your approved Sync link.':'This file stays on this phone. Link a browser with upload permission in Sync to save it to My Collection later.',input);
    const set=btn('Use this measurement',()=>{
      if(!candidate?.points?.length)return;
      const m={...candidate,type:localKind};
@@ -621,13 +662,22 @@ function renderComparison(saved,parent){
    el('legend','Use or save this preset',exports);
    const linkedDevice=model?'5k-plus':'5k';
    const variants=ears?[['both','Paired EQ'],['main','Main EQ'],['match','Channel Match']]:[['main','Main EQ']];
-   const destinations=[['txt','EQ TXT'],['phone','YinYang Phone EQ'],['5k','Qudelix 5K'],['5k-plus','Qudelix 5K Plus']];
-   const type=choice(exports,'Preset type',variants,variants[0][0],update);
+   const destinations=[
+     ['Phone and Qudelix',[['phone','YinYang Phone EQ'],['5k','Qudelix 5K'],['5k-plus','Qudelix 5K Plus']]],
+     ['Computer EQ apps',computerFormats.map(id=>[id,PlatformExports.EXPORT_DESTINATIONS[id]])],
+     ['Text file',[['txt','EQ TXT']]],
+   ];
+   const type=choice(exports,'Preset type',variants,variants[0][0],mode=>{
+     if(!formatSupports(destination.value,mode))destination.value='equalizerapo';
+     update();
+   });
    type.disabled=variants.length===1;
-   const destination=choice(exports,'Destination',destinations,standalone?'phone':linkedDevice,update);
+   const destination=groupedChoice(exports,'Destination',destinations,standalone?'phone':linkedDevice,update);
    const note=el('small','',exports);note.setAttribute('role','status');
+   const help=el('small','',exports);
    let plan,files,phonePreset;
-   const open=btn(Phone.hasPhoneEq()?'Review in Phone EQ':'Get Phone EQ',()=>Phone.openPhoneEq(phonePreset.name,phonePreset.text),exports);
+   const open=btn(host==='phone-eq'?'Review and save in Phone EQ':Phone.hasPhoneEq()?'Review in Phone EQ':'Get Phone EQ',
+     ()=>Phone.openPhoneEq(phonePreset.name,phonePreset.text),exports);
    open.className='fit-export-open';
    const review=draftButton('Review in Filters',()=>{
      const shared=plan.main?bankText(plan.main,plan.main.filters.length?0:1):'';
@@ -639,8 +689,16 @@ function renderComparison(saved,parent){
    const save=btn('Save text file',()=>saveFiles(filename,files),fileActions);
    const copy=btn('Copy filters',()=>Phone.copyPeq(files[0].text),fileActions);
    const sign=value=>(value>0?'+':'')+fixed(value,2)+' dB';
+   function showGain(levels){
+     gain.replaceChildren();
+     el('span','L '+sign(levels[0]),gain);
+     gain.append(' ');
+     el('span','R '+sign(levels[1]),gain);
+   }
    function update(){
-     const mode=type.value, device=destination.value, phone=device==='phone';
+     const mode=type.value, device=destination.value, phone=device==='phone', computer=computerFormats.includes(device);
+     for(const option of destination.options)option.disabled=!formatSupports(option.value,mode);
+     help.textContent=computerFormatHelp[device]||'';
      const stereoRms=mode==='both'?c?.rms:undefined;
      rms.label.textContent=mode==='match'?'Fit RMS':stereoRms===undefined?'Main EQ RMS':'Stereo RMS';
      rms.value.textContent=mode==='match'?'—':fixed(stereoRms??opt.rms,3)+' dB';
@@ -648,41 +706,54 @@ function renderComparison(saved,parent){
      review.hidden=standalone || device!==linkedDevice;
      plan=null;files=[];phonePreset=null;
      try{
-       plan=planFitExport(mode==='match'?null:main,mode==='main'?null:ears,device);
-       const label=variants.find(([key])=>key===mode)[1];
-       const base=filename.slice(0,65)+' - '+label;
-       if(phone || device==='txt'){
-         let text=fitText(plan,phone && mode==='both'?{
-           main:planFitExport(main,null,device),match:planFitExport(null,ears,device),
-         }:null);
-         if(phone){
-           phonePreset=phoneFitPreset(saved,opt,text,{...(mode!=='match'?{mainRms:opt.rms}:{}),
-             ...(stereoRms===undefined?{}:{stereoRms})});
-           text=phonePreset.text;
-         }
-         files=[{name:base,text}];
-       }else files=fitDeviceFiles(plan,device).map(({suffix,text})=>({name:base+' - '+suffix,text}));
-       preamp.textContent=plan.main?sign(plan.main.preamp):'—';
-       gain.replaceChildren();
-       el('span','L '+sign(plan.gainAt1k[0]),gain);
-       gain.append(' ');
-       el('span','R '+sign(plan.gainAt1k[1]),gain);
-       headroom.textContent=fixed(plan.headroom,2)+' dB';
-       note.textContent=plan.outputGain?'Post-filter gain '+sign(plan.outputGain)+' · 48 kHz':
-         phone?'48 kHz':device==='txt'?'44.1, 48, 88.2 and 96 kHz':'44.1, 48, 88.2 and 96 kHz · device rounding included';
-       if (!review.hidden && mode!=='both' && !(device==='5k-plus' && mode==='main')) {
-         note.textContent+=' · Reviewing one bank keeps the other bank in the device editor.';
-       }
+       if(computer)showComputerExport(mode,device);
+       else showDeviceExport(mode,device,phone,stereoRms);
      }catch(error){
+       files=[];plan=null;phonePreset=null;
        preamp.textContent=gain.textContent=headroom.textContent='—';
        note.textContent=error.message;
      }
      open.disabled=!phonePreset;
      review.disabled=!plan || !files.length;
      save.disabled=!files.length;
-     save.textContent=files.length>1?'Save USR + SPK':'Save text file';
+     save.textContent=files.length>1?(computer?'Save files':'Save USR + SPK'):files[0]?.ext==='json'?'Save JSON file':'Save text file';
      copy.hidden=files.length>1;
-     copy.disabled=!files.length;
+     // Android's clipboard bridge accepts up to 32 KB of text.
+     copy.disabled=!files.length || files[0].text.length>32768;
+   }
+   function showComputerExport(mode,device){
+     const built=computerExport(mode,device,opt,ears,computerBasename(filename));
+     files=built.files;
+     preamp.textContent=built.mainPreampDb===undefined?'—':sign(built.mainPreampDb);
+     showGain(built.gainAt1kHz);
+     headroom.textContent=fixed(built.headroomDb,2)+' dB';
+     note.textContent=[built.attenuationDb?'Added '+fixed(built.attenuationDb,1)+' dB of headroom':'',
+       built.recoveredDb>0?'Recovered '+fixed(built.recoveredDb,1)+' dB of level':'',
+       '44.1, 48, 88.2 and 96 kHz'].filter(Boolean).join(' · ');
+   }
+   function showDeviceExport(mode,device,phone,stereoRms){
+     plan=planFitExport(mode==='match'?null:main,mode==='main'?null:ears,device);
+     const label=variants.find(([key])=>key===mode)[1];
+     const base=filename.slice(0,65)+' - '+label;
+     if(phone || device==='txt'){
+       let text=fitText(plan,phone && mode==='both'?{
+         main:planFitExport(main,null,device),match:planFitExport(null,ears,device),
+       }:null);
+       if(phone){
+         phonePreset=phoneFitPreset(saved,opt,text,{...(mode!=='match'?{mainRms:opt.rms}:{}),
+           ...(stereoRms===undefined?{}:{stereoRms})});
+         text=phonePreset.text;
+       }
+       files=[{name:base,text}];
+     }else files=fitDeviceFiles(plan,device).map(({suffix,text})=>({name:base+' - '+suffix,text}));
+     preamp.textContent=plan.main?sign(plan.main.preamp):'—';
+     showGain(plan.gainAt1k);
+     headroom.textContent=fixed(plan.headroom,2)+' dB';
+     note.textContent=plan.outputGain?'Post-filter gain '+sign(plan.outputGain)+' · 48 kHz':
+       phone?'48 kHz':device==='txt'?'44.1, 48, 88.2 and 96 kHz':'44.1, 48, 88.2 and 96 kHz · device rounding included';
+     if (!review.hidden && mode!=='both' && !(device==='5k-plus' && mode==='main')) {
+       note.textContent+=' · Reviewing one bank keeps the other bank in the device editor.';
+     }
    }
    update();
    const filters=el('details',null,box);el('summary','Calculated Main EQ filters',filters);const table=el('table',null,filters);table.className='filter-values';

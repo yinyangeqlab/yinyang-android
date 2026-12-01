@@ -16,9 +16,9 @@ The original 5K offers ten independent match filters per ear. The Plus offers up
 
 In **Auto EQ**, search the site headphone index, choose a saved measurement, or attach a file. Open the target catalog in global rank order. **Personal rank** loads tournament rankings from your approved Sync link. **Generate EQ** fits Main PEQ and includes Channel Match when left and right responses are available. Save filters or paired presets as TXT, or open the best two distinct fits in Blind A/B with a linked DAC. The Plus auditions both stages together. The original 5K compares Main PEQ with its current Channel Match fixed.
 
-Choose the preset sections and destination to see the Main EQ preamp, left and right gain at 1 kHz, and estimated peak headroom beside RMS. Generated exports aim for 2 dB of headroom within the format and device limits. Select a Qudelix model to export its hardware banks.
+Choose the preset sections and destination to see the Main EQ preamp, left and right gain at 1 kHz, and estimated peak headroom beside RMS. Generated exports aim for 2 dB of headroom within the format and device limits. Select a Qudelix model to export its hardware banks. The website's computer formats are also available: Equalizer APO, Peace, Easy Effects (JSON or APO TXT), SoundSource and APOMac. These files come from the website's export code. SoundSource and Easy Effects APO TXT accept Main EQ only.
 
-On Companion Home, **Generate EQ** opens Auto EQ without a DAC. Fitting local files works offline. Internet access is needed to load website catalog curves and rankings. From the results, **Review in Phone EQ** opens a fit in the separate Phone EQ app, and **Save text file** exports it.
+On Companion Home, **Generate EQ** opens Auto EQ without a DAC. Fitting local files works offline. Internet access is needed to load website catalog curves and rankings. From the results, **Review in Phone EQ** opens a fit in the separate Phone EQ app, and **Save text file** exports it. Phone EQ has the same Auto EQ under **Generate EQ**, including Left and Right measurement files, and saves a reviewed fit straight to its library.
 
 ## Audio and presets
 

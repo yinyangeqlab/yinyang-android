@@ -3,13 +3,15 @@ const main=document.querySelector('main');
 let syncView='library',libraryType='eq',backupName='',backupKind='';
 let library={eqs:[],measurements:[]}, model=false, job, jobUrl, output, linked=false, linkCode='', active='Sync';
 let standalone=false;
+// 'companion' in YYEQ5K, 'phone-eq' when YinYang Phone EQ hosts the generator.
+let host='companion';
 let localMeasurement,localTarget,localLeft,localRight,localKind='';
 const el=(tag,value,parent=main)=>{const n=document.createElement(tag);if(value!=null)n.textContent=value;parent.append(n);return n;};
 function btn(label,fn,parent=main){const b=el('button',label,parent);b.onclick=fn;return b;}
 function status(msg){document.querySelector('#status').textContent=msg;}
-function init(plus,paired,bg,ink,panel,line,theme,autoEq=false,accent,muted,tint,withoutDevice=false){
+function init(plus,paired,bg,ink,panel,line,theme,autoEq=false,accent,muted,tint,withoutDevice=false,hostApp='companion'){
   active=autoEq?'Auto EQ':'Sync';
-  standalone=withoutDevice;
+  standalone=withoutDevice;host=hostApp==='phone-eq'?'phone-eq':'companion';
   model=plus;linked=paired;Object.entries({bg,ink,panel,line,accent,muted,tint}).forEach(([k,v])=>{if(v)document.body.style.setProperty('--'+k,v);});
   document.body.style.colorScheme=theme;draw();
 }

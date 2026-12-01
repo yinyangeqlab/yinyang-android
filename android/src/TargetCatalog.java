@@ -7,7 +7,7 @@ import java.util.*;
 import org.json.*;
 
 /** Reads the website's approved targets and its published AutoEq source index. */
-final class TargetCatalog {
+public final class TargetCatalog {
     private static final String SITE="https://yinyangeq.com";
     private static final String INDEX="https://raw.githubusercontent.com/yinyangeqlab/yinyang-eq-lab/main/site/data/autoeq-target-sources.json";
     private final CookieManager visitor=new CookieManager(null,CookiePolicy.ACCEPT_ORIGINAL_SERVER);
@@ -15,7 +15,7 @@ final class TargetCatalog {
     private String revision;
     private JSONArray headphones,bundledHeadphones;
 
-    JSONObject headphoneIndex()throws Exception{
+    public JSONObject headphoneIndex()throws Exception{
         JSONArray entries=new JSONObject(siteApi("/api/headphone-catalog",8*1024*1024)).getJSONArray("entries");
         JSONArray rows=new JSONArray();
         for(int i=0;i<entries.length();i++){
@@ -29,7 +29,7 @@ final class TargetCatalog {
         return new JSONObject().put("rows",rows);
     }
 
-    JSONObject headphone(android.content.Context context,String key)throws Exception{
+    public JSONObject headphone(android.content.Context context,String key)throws Exception{
         boolean bundled=key.startsWith("bundled-headphone:");
         if(bundled && bundledHeadphones==null)
             try(InputStream file=context.getAssets().open("headphone-catalog.json")){
@@ -90,7 +90,7 @@ final class TargetCatalog {
         return new JSONObject().put("key",key).put("id",id).put("name",name).put("credit",credit);
     }
 
-    JSONObject index()throws Exception{
+    public JSONObject index()throws Exception{
         JSONArray rows=new JSONArray();Map<String,JSONObject> next=new HashMap<>();
         boolean website=false,sources=false,ranked=false;
         try{
@@ -138,7 +138,7 @@ final class TargetCatalog {
         curves.clear();curves.putAll(next);
         return new JSONObject().put("rows",rows).put("partial",!sources||!website).put("ranked",ranked);
     }
-    JSONObject curve(String key)throws Exception{
+    public JSONObject curve(String key)throws Exception{
         JSONObject t=curves.get(key);if(t==null)throw new IOException("Search the catalogue again.");
         if(t.has("points"))return t;
         String csv=get("https://raw.githubusercontent.com/jaakkopasanen/AutoEq/"+revision+"/targets/"+Uri.encode(t.getString("file")),200000,false);

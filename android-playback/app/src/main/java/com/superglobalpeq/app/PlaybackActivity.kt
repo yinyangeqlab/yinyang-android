@@ -79,7 +79,7 @@ class PlaybackActivity : Activity() {
     private lateinit var backupButton: Button
     private lateinit var query: EditText
     private lateinit var reviewName: EditText
-    private lateinit var openTxt: Button
+    private lateinit var presetSources: LinearLayout
     private lateinit var setupPanel: LinearLayout
     private lateinit var setupHeading: TextView
     private lateinit var setupHint: TextView
@@ -481,8 +481,13 @@ class PlaybackActivity : Activity() {
             }
             addView(exportActions, spaced(8))
         }, spaced(12))
-        openTxt = button("Import preset TXT", action = ::openTextFile)
-        addView(openTxt, spaced(12))
+        presetSources = LinearLayout(this@PlaybackActivity).apply {
+            isBaselineAligned = false
+            addView(button("Generate EQ", action = ::openGenerator), LinearLayout.LayoutParams(0, -1, 1f))
+            addView(button("Import preset TXT", action = ::openTextFile),
+                LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = dp(8) })
+        }
+        addView(presetSources, spaced(12))
     }.also { presetPanel = it }
 
     private fun buildLibrary(): FrameLayout = FrameLayout(this).apply {
@@ -500,6 +505,8 @@ class PlaybackActivity : Activity() {
                 isBaselineAligned = false
                 kindButton = button("All presets", action = ::chooseKind)
                 addView(kindButton, LinearLayout.LayoutParams(0, -1, 1f))
+                addView(button("Generate EQ", action = ::openGenerator),
+                    LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = dp(8) })
                 addView(button("Import TXT", action = ::openTextFile),
                     LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = dp(8) })
             }
@@ -664,7 +671,7 @@ class PlaybackActivity : Activity() {
         kindButton.update(chosen?.label ?: "All presets")
         backupButton.isEnabled = saved.isNotEmpty()
         kindButton.contentDescription = "Filter presets, ${kindButton.text}"
-        libraryEmpty.update(if (saved.isEmpty()) "Import a TXT file or open a fit from YYEQ5K to save a preset."
+        libraryEmpty.update(if (saved.isEmpty()) "Generate an EQ, import a TXT file or open a fit from YYEQ5K to save a preset."
             else "No matching presets.")
         rows.notifyDataSetChanged()
         if (resetScroll) presetList.setSelection(0)
@@ -687,6 +694,16 @@ class PlaybackActivity : Activity() {
         }
         screen = next
         refresh()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun openGenerator() {
+        try {
+            startActivityForResult(Intent(this, AutoEqActivity::class.java)
+                .putExtra(AutoEqActivity.THEME, themeIndex), GENERATE_EQ)
+        } catch (_: ActivityNotFoundException) {
+            notifyUser("Could not open the EQ generator.")
+        }
     }
 
     private fun openTextFile() {
@@ -931,7 +948,7 @@ class PlaybackActivity : Activity() {
         setupPanel.visible(!ready && !reviewing && !browsing)
         presetPanel.visible(!browsing && (reviewing || ready || preset != null))
         if (justAuthorized && screen == Screen.HOME) home.post { home.scrollTo(0, 0) }
-        openTxt.visible(!reviewing)
+        presetSources.visible(!reviewing)
         if (backRegistered != (screen != Screen.HOME)) {
             backRegistered = screen != Screen.HOME
             if (backRegistered) onBackInvokedDispatcher.registerOnBackInvokedCallback(
@@ -949,7 +966,7 @@ class PlaybackActivity : Activity() {
         presetHint.update(when {
             reviewing && skippedLines > 0 -> "${skippedLines} unsupported lines were skipped. Check the filters before saving."
             reviewing -> preset?.let { PresetKind.of(it).label }.orEmpty()
-            preset == null -> "Choose a preset from Library or import a TXT file."
+            preset == null -> "Choose a preset from Library, generate an EQ or import a TXT file."
             else -> "${PresetKind.of(preset).label} • Selected preset"
         })
         val details = preset?.fit?.let {
@@ -1137,6 +1154,13 @@ class PlaybackActivity : Activity() {
             }
             return
         }
+        if (request == GENERATE_EQ) {
+            val text = data?.getStringExtra(AutoEqActivity.RESULT_PRESET)
+            if (result != RESULT_OK || text.isNullOrEmpty()) return
+            val name = data.getStringExtra(AutoEqActivity.RESULT_NAME) ?: "Generated EQ"
+            stagePreset { PresetInput.parse(text, name) }
+            return
+        }
         if (request != OPEN_TXT || result != RESULT_OK) return
         val uri = data?.data ?: return
         if (uri.scheme != "content") return
@@ -1280,6 +1304,7 @@ class PlaybackActivity : Activity() {
         private const val SAVE_TXT = 4
         private const val SAVE_LIBRARY = 5
         private const val RESTORE_LIBRARY = 6
+        private const val GENERATE_EQ = 7
         private const val RESTORE_OFFER_SEEN = "libraryRestoreOfferSeen"
         private const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
         private val COMPANION_PACKAGES = setOf("com.yinyangeq.android.companion", "com.yinyangeq.companion.preview", "com.yinyangeq.companion.gainpreview")

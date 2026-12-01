@@ -1,6 +1,12 @@
 # YinYang Phone EQ
 
-Phone EQ uses the Quve audio engine by nanbeimerco to apply system-wide EQ to Android media and games. **Home** checks Shizuku and shows playback controls once it is running and authorized. Import an Equalizer APO TXT file or tap **Open in Phone EQ** on a fit in YYEQ5K. Review the filters, name the preset, then tap **Save & select**. Search on-device presets in **Library**, with filters for Main EQ, Channel Match, and Paired EQ. You can browse and save while Shizuku is stopped. When you open a preset from YYEQ5K, **Back to YYEQ5K** returns to the fit. Enable playback notifications, then tap **Start phone EQ**. Use **Stop phone EQ** in the app or **Stop EQ** in its playback notification. [Quve v1.0.2](https://github.com/nanbeimerco/Quve/tree/v1.0.2)
+Phone EQ uses the Quve audio engine by nanbeimerco to apply system-wide EQ to Android media and games. **Home** checks Shizuku and shows playback controls once it is running and authorized. Tap **Generate EQ**, import an Equalizer APO TXT file or tap **Open in Phone EQ** on a fit in YYEQ5K. Review the filters, name the preset, then tap **Save & select**. Search on-device presets in **Library**, with filters for Main EQ, Channel Match, and Paired EQ. You can browse and save while Shizuku is stopped. When you open a preset from YYEQ5K, **Back to YYEQ5K** returns to the fit. Enable playback notifications, then tap **Start phone EQ**. Use **Stop phone EQ** in the app or **Stop EQ** in its playback notification. [Quve v1.0.2](https://github.com/nanbeimerco/Quve/tree/v1.0.2)
+
+## Generate EQ
+
+**Generate EQ** in Library opens the same Auto EQ as YYEQ5K, with no Qudelix needed. It also appears on Home once Shizuku is set up or a preset is selected. Choose IEM or Headphone, then search the headphone index, use a file saved on this phone, or add a single measurement or separate **Left ear** and **Right ear** files. Choose a target from the website catalog in global rank order or attach a target file, then tap **Generate EQ**. Left and right responses add Channel Match to the fit.
+
+For a fit, choose **Paired EQ**, **Main EQ** or **Channel Match** under **Preset type**. With **YinYang Phone EQ** as the destination, **Review and save in Phone EQ** opens the review, where **Save & select** adds it to your library. Other destinations save files for Qudelix 5K, Qudelix 5K Plus, EQ TXT and the website's computer formats: Equalizer APO, Peace, Easy Effects (JSON or APO TXT), SoundSource and APOMac. SoundSource and Easy Effects APO TXT accept Main EQ only. **Open last comparison** reopens your most recent results. Searching the catalogs needs internet access, and fitting local files works offline. Measurements you add stay on this phone.
 
 ## Set up Shizuku
 
@@ -24,4 +30,4 @@ On a selected preset, **Copy filters** copies Equalizer APO text and **Export TX
 
 Use JDK 21, Gradle 9.1.0 and Android SDK Platform 36. Set `ANDROID_HOME` to the SDK and run `gradle :app:testDebugUnitTest :app:assembleRelease` in this directory. The unsigned release APK is `app/build/outputs/apk/release/app-release-unsigned.apk`. Sign the release APK with the established Lab key before distributing it or submitting it for Play Protect review. [Google’s Play Protect developer guidance](https://developers.google.com/android/play-protect/warning-dev-guidance)
 
-Phone EQ uses Quve's stereo DSP, Equalizer APO parser and Shizuku AudioPolicy loopback. The source is available under GNU GPL v3. [Credits and license details](NOTICE.md)
+Phone EQ uses Quve's stereo DSP, Equalizer APO parser and Shizuku AudioPolicy loopback. The source is available under GNU GPL v3. Generate EQ packages YYEQ5K's Auto EQ page and the PEQdB autoeq-c engine, so the Gradle build runs `../android/sync/build.mjs` with Node and esbuild after staging the engine as described in [Rebuild the Android release](../build-support/README.md). [Credits and license details](NOTICE.md)
