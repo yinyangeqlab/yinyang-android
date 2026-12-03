@@ -5,13 +5,13 @@ One companion supports the original Qudelix 5K and the Qudelix 5K Plus. Link one
 | Download | Android version | Release |
 | --- | --- | --- |
 | [YinYangEQ App Manager](https://github.com/yinyangeqlab/yinyang-android/releases/latest/download/YinYang-APK-Manager.apk) | 9 or later | v1.6.11 · Build 33 |
-| [YinYang Phone EQ](https://github.com/yinyangeqlab/yinyang-android/releases/latest/download/YinYang-Phone-EQ.apk) | 13 or later, with Shizuku | v0.3.10 · Build 17 |
+| [YinYang Phone EQ](https://github.com/yinyangeqlab/yinyang-android/releases/latest/download/YinYang-Phone-EQ.apk) | 13 or later, with Shizuku | v0.4.0 · Build 18 |
 
 [Android page and theme gallery](https://yinyangeq.com/android#install) · [Feature guide](FEATURES.md)
 
 ## Install or update
 
-In App Manager, choose **YinYangEQ Companion App for Qudelix 5K and 5K Plus** (v0.17.9 · Build 84). The launcher icon is labeled **YYEQ 5K**. Choose **Install…** or **Install update…** to open Android’s installer. Android may ask you to allow App Manager to request installs. Confirm the installation in Android and follow any Play Protect prompts. **Save verified APK** keeps an installer for later. Use **Launch app** to open a verified installed Companion or Phone EQ.
+In App Manager, choose **YinYangEQ Companion App for Qudelix 5K and 5K Plus** (v0.18.0 · Build 85). The launcher icon is labeled **YYEQ 5K**. Choose **Install…** or **Install update…** to open Android’s installer. Android may ask you to allow App Manager to request installs. Confirm the installation in Android and follow any Play Protect prompts. **Save verified APK** keeps an installer for later. Use **Launch app** to open a verified installed Companion or Phone EQ.
 
 App Manager checks each APK’s SHA-256 checksum, package ID, build number, and Yin Yang EQ Lab signature. These checks help protect you if someone uploads a tampered APK. We recommend updating only through App Manager, which also checks for its own updates. Direct downloads from GitHub skip App Manager’s checks.
 
