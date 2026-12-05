@@ -37,20 +37,22 @@ abstract class CompanionLibrary extends AppearanceActivity {
         targetIO.execute(()->{
             try{
                 if(!online())throw new IOException(OFFLINE_INDEX);
-                if(key.equals("headphone:index")){
-                    JSONArray entries=targets.headphoneIndex().getJSONArray("rows");
+                if(key.equals("headphone:continue") || key.equals("target:continue"))targets.continueToWebsite();
+                if(key.equals("headphone:index") || key.equals("headphone:continue")){
+                    JSONObject index=targets.headphoneIndex();
+                    JSONArray entries=index.optJSONArray("rows");
                     runOnUiThread(()->{
-                        for(int offset=0;offset<entries.length();offset+=200){
+                        for(int offset=0;entries!=null && offset<entries.length();offset+=200){
                             JSONArray page=new JSONArray();
                             for(int i=offset;i<Math.min(offset+200,entries.length());i++)page.put(entries.opt(i));
                             js("headphoneIndexPage("+request+","+page+")");
                         }
-                        js("targetReply("+request+",null,null)");
+                        js("targetReply("+request+",{needsWebsiteSession:"+index.optBoolean("needsWebsiteSession")+"},null)");
                     });
                     return;
                 }
                 JSONObject result=key.startsWith("headphone:") || key.startsWith("bundled-headphone:")
-                        ?targets.headphone(this,key):key.isEmpty()?targets.index():targets.curve(key);
+                        ?targets.headphone(this,key):key.isEmpty() || key.equals("target:continue")?targets.index():targets.curve(key);
                 runOnUiThread(()->js("targetReply("+request+","+result.toString()+",null)"));
             }catch(Exception e){
                 if((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE)!=0)

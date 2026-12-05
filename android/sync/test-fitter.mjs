@@ -37,8 +37,8 @@ async function bundle(contents, root=site) {
 const curves=await bundle("export {response,peqCoefficients} from './lib/autoeq';export {parseCurve} from './lib/curves';export {at,averageChannels} from './lib/channel-balance'");
 const html=getHtml(apks[0]);
 const gainCode=html.slice(html.indexOf('// Export gain is calculated'),html.indexOf("let measurementSource="));
-const {plan,txt,deviceFiles,playbackTarget}=vm.runInNewContext(gainCode+
- ';({plan:planFitExport,txt:fitText,deviceFiles:fitDeviceFiles,playbackTarget:phoneIemPlaybackTarget})',{Curves:curves});
+const {plan,txt,deviceFiles,playbackTarget,phoneRequest}=vm.runInNewContext(gainCode+
+ ';({plan:planFitExport,txt:fitText,deviceFiles:fitDeviceFiles,playbackTarget:phoneIemPlaybackTarget,phoneRequest:phoneIemRefitRequest})',{Curves:curves});
 const normalIem=[[20,82],[1000,75],[10000,78],[20000,66]];
 const trebleNull=[[20,82],[1000,75],[10000,78],[16000,68],[20000,22]];
 assert.equal(playbackTarget(normalIem,normalIem),normalIem,'Moderate IEM curves retain the original target');
@@ -236,5 +236,24 @@ try {
    }
   }
  }
+ const phoneEars=[
+  {preamp:-1.5,filters:[{type:'PK',hz:2000,gain:1.2,q:2}]},
+  {preamp:-.5,filters:[{type:'PK',hz:2000,gain:-1.2,q:2}]}
+ ];
+ async function recommendedPhonePlan(target){
+  const {result}=await a.run(phoneRequest(trebleNull,target,phoneEars));
+  const {choices:[best]}=await a.run({allowed:result.ranked.map((_,i)=>i)});
+  assert.ok(best>=0,'A phone-compatible fit is required');
+  const row=result.ranked[best];
+  const channels=result.matches[row.mi].channels;
+  assert.deepEqual(channels,phoneEars,'Phone refit preserves the selected left/right correction');
+  return plan(result.user[row.ui],channels,'phone');
+ }
+ const quietPhone=await recommendedPhonePlan(normalIem);
+ const refittedPhone=await recommendedPhonePlan(limited);
+ assert.ok(Math.min(...refittedPhone.gainAt1k)>Math.min(...quietPhone.gainAt1k)+10,
+   'Phone refit should recover at least 10 dB in the severe treble-null fixture');
+ assert.ok(refittedPhone.headroom>=2-1e-8,'Phone refit retains peak headroom');
+ console.log('PASS Phone EQ handoff recovers playback level and preserves selected channel matching');
  console.log('PASS '+tested+' generated exports, filter preservation, stereo balance, headroom, and device limits');
 }finally{await Promise.all([a.close(),w.close()]);}

@@ -23,6 +23,13 @@ function phoneIemPlaybackTarget(raw, target) {
  });
 }
 
+function phoneIemRefitRequest(raw, target, ears) {
+ const match = ears ? {channelMatchMode:'custom',channelMatchPreset:{
+   channels:ears.map(ear=>({filters:ear.filters,preampDb:ear.preamp}))
+ }} : null;
+ return {raw,target,match,plus:true,type:'ie',allBand:true};
+}
+
 function exportCoefficients(filter, rate) {
  if (filter.type !== 'LP' && filter.type !== 'HP') return Curves.peqCoefficients(filter, rate);
  const w = 2 * Math.PI * filter.hz / rate, c = Math.cos(w), a = Math.sin(w) / (2 * filter.q);

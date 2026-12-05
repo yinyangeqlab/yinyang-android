@@ -139,6 +139,7 @@ def build_apk(app, key, password, pin, output):
                 "-dontobfuscate\n"
                 f"-keep class {original}.MainActivity {{ public <init>(); public <methods>; protected <methods>; }}\n"
                 f"-keep class {original}.Checks {{ public <init>(); public <methods>; }}\n"
+                f"-keep class {original}.Checks$Reschedule {{ public <init>(); public <methods>; }}\n"
                 f"-keep class {original}.Apks {{ public <init>(); public <methods>; }}\n"
             )
             run("java", "-cp", tools / "lib/d8.jar", "com.android.tools.r8.R8",
@@ -162,6 +163,7 @@ def build_apk(app, key, password, pin, output):
             expected_permissions = {
                 "android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE",
                 "android.permission.POST_NOTIFICATIONS", "android.permission.REQUEST_INSTALL_PACKAGES",
+                "android.permission.RECEIVE_BOOT_COMPLETED",
             }
             if set(re.findall(r"uses-permission: name='([^']+)'", info)) != expected_permissions:
                 raise ValueError("Unexpected public Manager permissions")

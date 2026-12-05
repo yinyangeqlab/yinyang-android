@@ -258,24 +258,26 @@ class AutoEqActivity : Activity() {
         targetIO.execute {
             try {
                 if (!online()) throw IOException(OFFLINE_INDEX)
-                if (key == "headphone:index") {
-                    val entries = targets.headphoneIndex().getJSONArray("rows")
+                if (key == "headphone:continue" || key == "target:continue") targets.continueToWebsite()
+                if (key == "headphone:index" || key == "headphone:continue") {
+                    val index = targets.headphoneIndex()
+                    val entries = index.optJSONArray("rows")
+                    val count = entries?.length() ?: 0
                     runOnUiThread {
                         var offset = 0
-                        while (offset < entries.length()) {
+                        while (offset < count) {
                             val rows = JSONArray()
-                            for (i in offset until minOf(offset + 200, entries.length())) rows.put(entries.opt(i))
+                            for (i in offset until minOf(offset + 200, count)) rows.put(entries?.opt(i))
                             js("headphoneIndexPage($request,$rows)")
                             offset += 200
                         }
-                        js("targetReply($request,null,null)")
+                        js("targetReply($request,{needsWebsiteSession:${index.optBoolean("needsWebsiteSession")}},null)")
                     }
                     return@execute
                 }
                 val result = when {
                     key.startsWith("headphone:") || key.startsWith("bundled-headphone:") -> targets.headphone(this, key)
-                    key == "target:continue" -> targets.continueToTargets()
-                    key.isEmpty() -> targets.index()
+                    key.isEmpty() || key == "target:continue" -> targets.index()
                     else -> targets.curve(key)
                 }
                 runOnUiThread { js("targetReply($request,$result,null)") }

@@ -10,13 +10,19 @@ import org.json.*;
 public final class TargetCatalog {
     private static final String SITE="https://yinyangeq.com";
     private static final String INDEX="https://raw.githubusercontent.com/yinyangeqlab/yinyang-eq-lab/main/site/data/autoeq-target-sources.json";
-    private final CookieManager visitor=new CookieManager(null,CookiePolicy.ACCEPT_ORIGINAL_SERVER);
+    private static final CookieManager visitor=new CookieManager(null,CookiePolicy.ACCEPT_ORIGINAL_SERVER);
     private final Map<String,JSONObject> curves=new HashMap<>();
     private String revision;
     private JSONArray headphones,bundledHeadphones;
 
     public JSONObject headphoneIndex()throws Exception{
-        JSONArray entries=new JSONObject(siteApi("/api/headphone-catalog",8*1024*1024)).getJSONArray("entries");
+        JSONArray entries;
+        try{
+            entries=new JSONObject(siteApi("/api/headphone-catalog",8*1024*1024)).getJSONArray("entries");
+        }catch(java.nio.file.AccessDeniedException denied){
+            if(openAccessEnabled())return new JSONObject().put("needsWebsiteSession",true);
+            throw denied;
+        }
         JSONArray rows=new JSONArray();
         for(int i=0;i<entries.length();i++){
             JSONObject entry=entries.getJSONObject(i);
@@ -42,16 +48,16 @@ public final class TargetCatalog {
         if(!repository.equals("jaakkopasanen/AutoEq") && !repository.equals("JaysAudio/JaysAudio.github.io"))
             throw new IOException("Unsupported measurement source.");
         String base="https://raw.githubusercontent.com/"+repository+(entry.has("repository")?"/main/":"/master/");
-        JSONObject result=new JSONObject().put("csv",get(base+Uri.encode(entry.getString("path"),"/"),4000000,false)).put("column",-1);
-        if(entry.has("rightPath"))result.put("rightCsv",get(base+Uri.encode(entry.getString("rightPath"),"/"),4000000,false));
+        JSONObject result=new JSONObject().put("csv",get(base+Uri.encode(entry.getString("path"),"/"),4000000)).put("column",-1);
+        if(entry.has("rightPath"))result.put("rightCsv",get(base+Uri.encode(entry.getString("rightPath"),"/"),4000000));
         return result;
     }
 
-    private String get(String url,int limit,boolean enter)throws Exception{
-        return request(url,limit,enter,false);
+    private String get(String url,int limit)throws Exception{
+        return request(url,limit,false);
     }
 
-    private String request(String url,int limit,boolean enter,boolean continueForm)throws Exception{
+    private String request(String url,int limit,boolean continueForm)throws Exception{
         URL u=new URL(url);
         HttpURLConnection c=(HttpURLConnection)u.openConnection();
         boolean site=u.getHost().equals("yinyangeq.com");
@@ -74,29 +80,27 @@ public final class TargetCatalog {
                 // Send browser-style cookies, without obsolete RFC 2965 quoting or attributes.
                 for(HttpCookie cookie:visitor.getCookieStore().getCookies())cookie.setVersion(0);
             }
-            if(continueForm && status!=303)throw new IOException("Website session request returned "+status);
-            if(enter)return "";
+            if(continueForm){
+                if(status!=303)throw new IOException("Website session request returned "+status);
+                return "";
+            }
             if(status==401 || status==403)throw new java.nio.file.AccessDeniedException(u.getHost());
             if(status!=200)throw new IOException("Target service returned "+status);
             try(InputStream in=c.getInputStream()){return OfflineFitter.read(in,limit);}
         }finally{c.disconnect();}
     }
     private String siteApi(String path,int limit)throws Exception{
-        try{return get(SITE+path,limit,false);}
-        catch(java.nio.file.AccessDeniedException e){
-            // Enter through the normal website route only when open access is enabled.
-            if(new JSONObject(get(SITE+"/api/invite-system",4096,false)).getBoolean("enabled"))throw e;
-            get(SITE+"/shootout",0,true);
-            return get(SITE+path,limit,false);
-        }
+        return get(SITE+path,limit);
     }
-    public JSONObject continueToTargets()throws Exception{
-        if(!new JSONObject(get(SITE+"/api/invite-system",4096,false)).getBoolean("enabled")){
-            // The site offers a Continue form to clients without browser navigation metadata.
-            // Submit it only after the listener chooses Continue in Phone EQ.
-            request(SITE+"/access?return_to=%2Fshootout",0,true,true);
-        }
-        return index();
+
+    private boolean openAccessEnabled()throws Exception{
+        return !new JSONObject(siteApi("/api/invite-system",4096)).getBoolean("enabled");
+    }
+
+    public void continueToWebsite()throws Exception{
+        if(!openAccessEnabled())throw new IOException("The live website catalog requires an invitation.");
+        // Submit the normal website form only after the listener chooses Continue.
+        request(SITE+"/access?return_to=%2Fshootout",0,true);
     }
 
     private Map<String,Integer> globalRanks()throws Exception{
@@ -125,11 +129,11 @@ public final class TargetCatalog {
             }website=true;
         }catch(java.nio.file.AccessDeniedException denied){
             try{
-                needsWebsiteSession=!new JSONObject(get(SITE+"/api/invite-system",4096,false)).getBoolean("enabled");
+                needsWebsiteSession=openAccessEnabled();
             }catch(Exception ignored){}
         }catch(Exception ignored){}
         try{
-            JSONObject catalog=new JSONObject(get(INDEX,512000,false));String rev=catalog.getString("revision");
+            JSONObject catalog=new JSONObject(get(INDEX,512000));String rev=catalog.getString("revision");
             if(!rev.matches("[a-f0-9]{40}"))throw new IOException("Invalid catalogue revision.");
             JSONArray entries=catalog.getJSONArray("entries");
             for(int i=0;i<entries.length();i++){
@@ -152,13 +156,13 @@ public final class TargetCatalog {
         }catch(Exception ignored){}
         if(!sources && !website && !needsWebsiteSession)throw new IOException("Target index unavailable. Try again.");
         try{
-            Map<String,Integer> ranks=globalRanks();
+            Map<String,Integer> ranks=needsWebsiteSession?Collections.emptyMap():globalRanks();
             for(int i=0;i<rows.length();i++){
                 JSONObject entry=rows.getJSONObject(i);
                 Integer rank=ranks.get(entry.getString("id"));
                 if(rank!=null)entry.put("globalRank",rank);
             }
-            ranked=true;
+            ranked=!needsWebsiteSession;
         }catch(Exception ignored){}
         curves.clear();curves.putAll(next);
         return new JSONObject().put("rows",rows).put("partial",!sources||!website)
@@ -167,7 +171,7 @@ public final class TargetCatalog {
     public JSONObject curve(String key)throws Exception{
         JSONObject t=curves.get(key);if(t==null)throw new IOException("Search the catalogue again.");
         if(t.has("points"))return t;
-        String csv=get("https://raw.githubusercontent.com/jaakkopasanen/AutoEq/"+revision+"/targets/"+Uri.encode(t.getString("file")),200000,false);
+        String csv=get("https://raw.githubusercontent.com/jaakkopasanen/AutoEq/"+revision+"/targets/"+Uri.encode(t.getString("file")),200000);
         if(!OfflineFitter.hash(csv).equals(t.getString("hash")))throw new IOException("Target file differs from the published index.");
         return new JSONObject().put("csv",csv).put("column",t.getInt("column"));
     }

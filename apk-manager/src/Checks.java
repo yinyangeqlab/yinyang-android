@@ -36,19 +36,25 @@ public final class Checks extends JobService {
         return apps == null || !apps.isEmpty();
     }
 
-    static void schedule(Context c) {
+    public static final class Reschedule extends BroadcastReceiver {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (Intent.ACTION_MY_PACKAGE_REPLACED.equals(intent.getAction())) schedule(context);
+        }
+    }
+
+    static synchronized void schedule(Context c) {
         JobScheduler jobs = c.getSystemService(JobScheduler.class);
         if (!alertsEnabled(c)) {
             jobs.cancel(UPDATE_ID);
             return;
         }
         JobInfo existing = jobs.getPendingJob(UPDATE_ID);
-        if (existing != null && existing.isPersisted()) jobs.cancel(UPDATE_ID);
-        if (jobs.getPendingJob(UPDATE_ID) == null) {
+        if (existing == null || !existing.isPersisted()) {
             jobs.schedule(new JobInfo.Builder(UPDATE_ID, new ComponentName(c, Checks.class))
                     .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                     .setRequiresStorageNotLow(true)
                     .setPeriodic(60 * 60 * 1000L)
+                    .setPersisted(true)
                     .build());
         }
         c.getSystemService(NotificationManager.class)
