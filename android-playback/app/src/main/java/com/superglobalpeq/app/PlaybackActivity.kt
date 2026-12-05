@@ -310,7 +310,7 @@ class PlaybackActivity : Activity() {
         val navItems = LinearLayout(this).apply {
             isBaselineAligned = false
             setPaddingRelative(dp(16), dp(8), dp(16), dp(8))
-            homeButton = navButton("Home") { navigate(Screen.HOME) }
+            homeButton = navButton("Home", action = ::openHome)
             libraryButton = navButton("Library") { navigate(Screen.LIBRARY) }
             companionButton = navButton("Back to YYEQ5K") { finish() }
             addView(homeButton, LinearLayout.LayoutParams(0, -1, 1f))
@@ -333,6 +333,14 @@ class PlaybackActivity : Activity() {
         val content = column().apply { setPaddingRelative(dp(16), dp(18), dp(16), dp(22)) }
         home.addView(content, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER_HORIZONTAL))
         limitWidth(home, content)
+        presetSources = LinearLayout(this).apply {
+            isBaselineAligned = false
+            addView(button("Create EQ", prominent = true, action = ::openGenerator),
+                LinearLayout.LayoutParams(0, -1, 1f))
+            addView(button("Import preset TXT", action = ::openTextFile),
+                LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = dp(8) })
+        }
+        content.addView(presetSources, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) })
         content.addView(buildSetup(), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) })
         content.addView(buildPresets(), -1, -2)
         importNote = label("", 14, appearance.warning).apply {
@@ -481,13 +489,6 @@ class PlaybackActivity : Activity() {
             }
             addView(exportActions, spaced(8))
         }, spaced(12))
-        presetSources = LinearLayout(this@PlaybackActivity).apply {
-            isBaselineAligned = false
-            addView(button("Generate EQ", action = ::openGenerator), LinearLayout.LayoutParams(0, -1, 1f))
-            addView(button("Import preset TXT", action = ::openTextFile),
-                LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = dp(8) })
-        }
-        addView(presetSources, spaced(12))
     }.also { presetPanel = it }
 
     private fun buildLibrary(): FrameLayout = FrameLayout(this).apply {
@@ -505,7 +506,7 @@ class PlaybackActivity : Activity() {
                 isBaselineAligned = false
                 kindButton = button("All presets", action = ::chooseKind)
                 addView(kindButton, LinearLayout.LayoutParams(0, -1, 1f))
-                addView(button("Generate EQ", action = ::openGenerator),
+                addView(button("Create EQ", prominent = true, action = ::openGenerator),
                     LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = dp(8) })
                 addView(button("Import TXT", action = ::openTextFile),
                     LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = dp(8) })
@@ -671,7 +672,7 @@ class PlaybackActivity : Activity() {
         kindButton.update(chosen?.label ?: "All presets")
         backupButton.isEnabled = saved.isNotEmpty()
         kindButton.contentDescription = "Filter presets, ${kindButton.text}"
-        libraryEmpty.update(if (saved.isEmpty()) "Generate an EQ, import a TXT file or open a fit from YYEQ5K to save a preset."
+        libraryEmpty.update(if (saved.isEmpty()) "Create an EQ, import a TXT file or open a fit from YYEQ5K to save a preset."
             else "No matching presets.")
         rows.notifyDataSetChanged()
         if (resetScroll) presetList.setSelection(0)
@@ -696,13 +697,18 @@ class PlaybackActivity : Activity() {
         refresh()
     }
 
+    private fun openHome() {
+        navigate(Screen.HOME)
+        home.scrollTo(0, 0)
+    }
+
     @Suppress("DEPRECATION")
     private fun openGenerator() {
         try {
             startActivityForResult(Intent(this, AutoEqActivity::class.java)
                 .putExtra(AutoEqActivity.THEME, themeIndex), GENERATE_EQ)
         } catch (_: ActivityNotFoundException) {
-            notifyUser("Could not open the EQ generator.")
+            notifyUser("Could not open Create EQ.")
         }
     }
 
@@ -966,7 +972,7 @@ class PlaybackActivity : Activity() {
         presetHint.update(when {
             reviewing && skippedLines > 0 -> "${skippedLines} unsupported lines were skipped. Check the filters before saving."
             reviewing -> preset?.let { PresetKind.of(it).label }.orEmpty()
-            preset == null -> "Choose a preset from Library, generate an EQ or import a TXT file."
+            preset == null -> "Choose a preset from Library, create an EQ or import a TXT file."
             else -> "${PresetKind.of(preset).label} • Selected preset"
         })
         val details = preset?.fit?.let {
@@ -1155,6 +1161,10 @@ class PlaybackActivity : Activity() {
             return
         }
         if (request == GENERATE_EQ) {
+            if (result == AutoEqActivity.RESULT_HOME) {
+                openHome()
+                return
+            }
             val text = data?.getStringExtra(AutoEqActivity.RESULT_PRESET)
             if (result != RESULT_OK || text.isNullOrEmpty()) return
             val name = data.getStringExtra(AutoEqActivity.RESULT_NAME) ?: "Generated EQ"

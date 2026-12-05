@@ -88,7 +88,7 @@ class AutoEqActivity : Activity() {
             setPaddingRelative(dp(12), dp(6), dp(16), dp(6))
         }
         bar.addView(Button(this).apply {
-            text = "Back"
+            text = "Home"
             isAllCaps = false
             textSize = 15f
             setTextColor(appearance.ink)
@@ -98,10 +98,13 @@ class AutoEqActivity : Activity() {
                 setStroke(dp(1), appearance.line)
                 cornerRadius = dp(10).toFloat()
             }
-            setOnClickListener { leave() }
+            setOnClickListener {
+                setResult(RESULT_HOME)
+                finish()
+            }
         }, -2, -2)
         bar.addView(TextView(this).apply {
-            text = "Generate EQ"
+            text = "Create EQ"
             textSize = 21f
             setTextColor(appearance.ink)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
@@ -177,7 +180,7 @@ class AutoEqActivity : Activity() {
                 pageGone = true
                 (page.parent as? ViewGroup)?.removeView(page)
                 page.destroy()
-                Toast.makeText(this@AutoEqActivity, "The EQ generator stopped. Open Generate EQ to try again.", Toast.LENGTH_LONG).show()
+                Toast.makeText(this@AutoEqActivity, "The EQ generator stopped. Tap Create EQ to try again.", Toast.LENGTH_LONG).show()
                 setResult(RESULT_CANCELED)
                 finish()
                 return true
@@ -435,6 +438,7 @@ class AutoEqActivity : Activity() {
 
     companion object {
         const val THEME = "theme"
+        const val RESULT_HOME = Activity.RESULT_FIRST_USER
         const val RESULT_NAME = "name"
         const val RESULT_PRESET = "preset"
         private const val SITE = "https://yinyangeq.com"

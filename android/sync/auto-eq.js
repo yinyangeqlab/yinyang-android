@@ -445,6 +445,9 @@ function chart(parent,series){
 }
 function fitForm(){
  if(comparison===undefined){try{comparison=JSON.parse(Phone.lastComparison());}catch{comparison=null;}}
+ if(host==='phone-eq' && !restoreOpened){
+   el('p','Choose a measurement for your headphones or IEMs and a target for how you want them to sound. Then generate and save your EQ.');
+ }
  if(comparison?.version===2 || Array.isArray(comparison)&&comparison.length){
    const last=el('section');last.className='previous-fit';
    const open=btn(restoreOpened?'Close last comparison':'Open last comparison',()=>{restoreOpened=!restoreOpened;draw();},last);
