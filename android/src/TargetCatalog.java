@@ -48,6 +48,10 @@ public final class TargetCatalog {
     }
 
     private String get(String url,int limit,boolean enter)throws Exception{
+        return request(url,limit,enter,false);
+    }
+
+    private String request(String url,int limit,boolean enter,boolean continueForm)throws Exception{
         URL u=new URL(url);
         HttpURLConnection c=(HttpURLConnection)u.openConnection();
         boolean site=u.getHost().equals("yinyangeq.com");
@@ -57,12 +61,20 @@ public final class TargetCatalog {
                 List<String> cookies=visitor.get(u.toURI(),Collections.emptyMap()).get("Cookie");
                 if(cookies!=null && !cookies.isEmpty())c.setRequestProperty("Cookie",String.join("; ",cookies));
             }
+            if(continueForm){
+                c.setRequestMethod("POST");
+                c.setRequestProperty("Content-Type","application/x-www-form-urlencoded");
+                c.setDoOutput(true);
+                c.setFixedLengthStreamingMode(0);
+                c.getOutputStream().close();
+            }
             int status=c.getResponseCode();
             if(site){
                 visitor.put(u.toURI(),c.getHeaderFields());
                 // Send browser-style cookies, without obsolete RFC 2965 quoting or attributes.
                 for(HttpCookie cookie:visitor.getCookieStore().getCookies())cookie.setVersion(0);
             }
+            if(continueForm && status!=303)throw new IOException("Website session request returned "+status);
             if(enter)return "";
             if(status==401 || status==403)throw new java.nio.file.AccessDeniedException(u.getHost());
             if(status!=200)throw new IOException("Target service returned "+status);
@@ -78,6 +90,15 @@ public final class TargetCatalog {
             return get(SITE+path,limit,false);
         }
     }
+    public JSONObject continueToTargets()throws Exception{
+        if(!new JSONObject(get(SITE+"/api/invite-system",4096,false)).getBoolean("enabled")){
+            // The site offers a Continue form to clients without browser navigation metadata.
+            // Submit it only after the listener chooses Continue in Phone EQ.
+            request(SITE+"/access?return_to=%2Fshootout",0,true,true);
+        }
+        return index();
+    }
+
     private Map<String,Integer> globalRanks()throws Exception{
         JSONObject research=new JSONObject(siteApi("/api/research",8*1024*1024));
         JSONArray rows=research.getJSONObject("allFitters").getJSONObject("all").getJSONArray("rows");
@@ -92,7 +113,7 @@ public final class TargetCatalog {
 
     public JSONObject index()throws Exception{
         JSONArray rows=new JSONArray();Map<String,JSONObject> next=new HashMap<>();
-        boolean website=false,sources=false,ranked=false;
+        boolean website=false,sources=false,ranked=false,needsWebsiteSession=false;
         try{
             JSONArray targets=new JSONArray(siteApi("/api/targets",12*1024*1024));
             for(int i=0;i<targets.length();i++){
@@ -102,6 +123,10 @@ public final class TargetCatalog {
                 next.put(key,new JSONObject().put("points",points));
                 rows.put(row(key,id,t.getString("name"),t.optString("creator")));
             }website=true;
+        }catch(java.nio.file.AccessDeniedException denied){
+            try{
+                needsWebsiteSession=!new JSONObject(get(SITE+"/api/invite-system",4096,false)).getBoolean("enabled");
+            }catch(Exception ignored){}
         }catch(Exception ignored){}
         try{
             JSONObject catalog=new JSONObject(get(INDEX,512000,false));String rev=catalog.getString("revision");
@@ -125,7 +150,7 @@ public final class TargetCatalog {
                 }
             }revision=rev;sources=true;
         }catch(Exception ignored){}
-        if(!sources && !website)throw new IOException("Target index unavailable. Try again.");
+        if(!sources && !website && !needsWebsiteSession)throw new IOException("Target index unavailable. Try again.");
         try{
             Map<String,Integer> ranks=globalRanks();
             for(int i=0;i<rows.length();i++){
@@ -136,7 +161,8 @@ public final class TargetCatalog {
             ranked=true;
         }catch(Exception ignored){}
         curves.clear();curves.putAll(next);
-        return new JSONObject().put("rows",rows).put("partial",!sources||!website).put("ranked",ranked);
+        return new JSONObject().put("rows",rows).put("partial",!sources||!website)
+                .put("needsWebsiteSession",needsWebsiteSession).put("ranked",ranked);
     }
     public JSONObject curve(String key)throws Exception{
         JSONObject t=curves.get(key);if(t==null)throw new IOException("Search the catalogue again.");

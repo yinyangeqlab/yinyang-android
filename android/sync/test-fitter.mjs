@@ -10,7 +10,7 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import path from 'node:path';
 const root=fileURLToPath(new URL('../../',import.meta.url));
 const release=path.join(root,JSON.parse(readFileSync(path.join(root,'LIVE_RELEASE.json'))).applicationSnapshot);
-const assets=path.join(release,'dist/client/vendor/peqdb-autoeq');
+const assets=process.env.YINYANG_ENGINE_ASSETS||path.join(release,'dist/client/vendor/peqdb-autoeq');
 const site=process.env.YINYANG_FITTER_SITE||path.join(release,'site');
 const getHtml=apk=>execFileSync('unzip',['-p',apk,'assets/library.html'],{encoding:'utf8',maxBuffer:16*1024*1024});
 const getWorker=apk=>JSON.parse(getHtml(apk).match(/const bundledWorker=(.+?);\n/)[1]);
@@ -37,7 +37,15 @@ async function bundle(contents, root=site) {
 const curves=await bundle("export {response,peqCoefficients} from './lib/autoeq';export {parseCurve} from './lib/curves';export {at,averageChannels} from './lib/channel-balance'");
 const html=getHtml(apks[0]);
 const gainCode=html.slice(html.indexOf('// Export gain is calculated'),html.indexOf("let measurementSource="));
-const {plan,txt,deviceFiles}=vm.runInNewContext(gainCode+';({plan:planFitExport,txt:fitText,deviceFiles:fitDeviceFiles})',{Curves:curves});
+const {plan,txt,deviceFiles,playbackTarget}=vm.runInNewContext(gainCode+
+ ';({plan:planFitExport,txt:fitText,deviceFiles:fitDeviceFiles,playbackTarget:phoneIemPlaybackTarget})',{Curves:curves});
+const normalIem=[[20,82],[1000,75],[10000,78],[20000,66]];
+const trebleNull=[[20,82],[1000,75],[10000,78],[16000,68],[20000,22]];
+assert.equal(playbackTarget(normalIem,normalIem),normalIem,'Moderate IEM curves retain the original target');
+const limited=playbackTarget(trebleNull,normalIem);
+for(const hz of [20,100,1000,8000,10000])
+ assert.equal(curves.at(limited,hz),curves.at(normalIem,hz),'Keep the target through 10 kHz');
+assert.equal(curves.at(limited,20000)-curves.at(trebleNull,20000),6,'Limit extreme upper-treble boost');
 const closeDb=(actual,expected,tol=1e-7)=>assert.ok(Math.abs(actual-expected)<tol,actual+' differs from '+expected);
 const gainAt=(bank,hz,rate)=>bank ? bank.preamp+bank.filters.reduce((db,f)=>db+curves.response(hz,f,rate),0) : 0;
 const decimal=/Preamp: ([+-]?[\d.]+) dB/;

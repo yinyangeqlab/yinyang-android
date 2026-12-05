@@ -163,7 +163,7 @@ function phoneMeasurements(){
 let catalogView='headphones',hitLimit=30,headphoneRows=publicHeadphones,headphonesLoaded=false;
 let targetSearchOpen=false,rankOrder='global',personalRanks=new Map(),rankState=null;
 let rankRequest=0,syncedRuns=[],selectedRun=0,refreshRankControls=null;
-let indexLoaded=false,indexRanked=false;
+let indexLoaded=false,indexRanked=false,needsWebsiteSession=false;
 const alphabetic=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'});
 function rankOf(row){
  if(rankOrder==='global')return row.globalRank;
@@ -215,17 +215,21 @@ function resultsForSearch(parent){
  }
  const savedTargets=head?[]:library.eqs.filter(e=>e.target?.points?.length).map(e=>({...e.target,name:e.target.name||e.name}));
  if(waiting){
-   const message=waiting.key && waiting.key!=='headphone:index'?'Loading curve…':head?'Loading headphone catalog…':'Loading targets and global rankings…';
+   const message=waiting.key && waiting.key!=='headphone:index' && waiting.key!=='target:continue'?'Loading curve…':head?'Loading headphone catalog…':'Loading targets and global rankings…';
    el('p',message,parent).setAttribute('role','status');
    if(savedTargets.length)section('Saved targets',savedTargets,chooseTarget);
    return;
  }
  if(!connected)el('p',offlineMessage,parent);
  else if(searchMessage)el('p',searchMessage,parent).setAttribute('role','status');
+ else if(!head && host==='phone-eq' && needsWebsiteSession)
+   el('p','Start a website session to load the full target list.',parent).setAttribute('role','status');
  else if(!head && indexPartial)el('p','Part of the website target catalog is unavailable.',parent).setAttribute('role','status');
  else if(!head && indexLoaded && !indexRanked && rankOrder==='global')
    el('p','Global rankings are temporarily unavailable.',parent).setAttribute('role','status');
- if(connected && (searchMessage || !head && indexLoaded && (indexPartial || !indexRanked)))
+ if(connected && !head && host==='phone-eq' && needsWebsiteSession)
+   btn('Continue to website targets',()=>requestTarget(null,true),parent);
+ else if(connected && (searchMessage || !head && indexLoaded && (indexPartial || !indexRanked)))
    btn('Retry',()=>requestTarget(null),parent);
  if(head){
    section(localKind==='ie'?'Public IEMs':'Public headphones',headphoneRows.filter(row=>row.type===localKind),
@@ -240,10 +244,10 @@ function resultsForSearch(parent){
    if(savedTargets.length)section('Saved targets',savedTargets,chooseTarget);
  }
 }
-function requestTarget(row){
+function requestTarget(row,continueToWebsite=false){
  const list=document.querySelector('#target-hits');
  if(!list || waiting || !online())return;
- const key=row?.key ?? (catalogView==='headphones'?'headphone:index':'');
+ const key=row?.key ?? (catalogView==='headphones'?'headphone:index':continueToWebsite?'target:continue':'');
  waiting={id:++requestId,key,name:row?.name,credit:row?.credit,catalog:catalogView,rows:[]};
  searchMessage='';
  if(catalogView==='headphones' && row)draw();else resultsForSearch(list);
@@ -259,7 +263,7 @@ function targetReply(id,data,error){
  try{
    if(error)throw Error(error);
    if(request.key==='headphone:index'){headphoneRows=request.rows;headphonesLoaded=true;}
-   else if(request.key){
+   else if(request.key && request.key!=='target:continue'){
      if(request.catalog==='headphones'){
        const left=Curves.parseCurve(data.csv,false);
        websiteMeasurement=data.rightCsv?stereoMeasurement(request.name,left,Curves.parseCurve(data.rightCsv,false)):{name:request.name,points:left};
@@ -274,7 +278,7 @@ function targetReply(id,data,error){
      if(!Array.isArray(points)||points.length<2)throw Error('No compatible target points.');
      chooseTarget({name:request.name,points});return;
    }else{
-     indexRows=data.rows;indexPartial=data.partial;indexRanked=data.ranked;indexLoaded=true;
+     indexRows=data.rows;indexPartial=data.partial;indexRanked=data.ranked;needsWebsiteSession=data.needsWebsiteSession===true;indexLoaded=true;
    }
  }catch(e){searchMessage=request.key==='headphone:index'?'Could not refresh the site catalog. Showing the included catalog.':e.message;}
  if(list)resultsForSearch(list);else draw();
@@ -523,12 +527,15 @@ function fitForm(){
  if(!matches.some(([id])=>id===selectedMatch))selectedMatch=matches[0]?.[0]||'';
  if(matches.length>1)choice(run,'Channel Match source',matches.map(([id,label])=>[id,label]),selectedMatch,id=>{selectedMatch=id;invalidate();});
  const match=matches.find(([id])=>id===selectedMatch)?.[2];
- const generate=btn('Generate EQ',()=>startFit(confirmed,t,match,run,generate),run);
+ const fitTarget=host==='phone-eq' && confirmed.type==='ie'?phoneIemPlaybackTarget(confirmed.points,t.points):t.points;
+ const trebleLimited=fitTarget!==t.points;
+ if(trebleLimited)el('small','This preset limits large boosts above 10 kHz to preserve playback level.',run);
+ const generate=btn('Generate EQ',()=>startFit(confirmed,t,match,run,generate,fitTarget),run);
  generate.className='fit-primary';
  el('small',match?'Generates Main PEQ and left/right Channel Match together.':'Generates Main PEQ. Add a left/right measurement to include Channel Match.',run);
 }
 
-function startFit(m,t,match,run,button){
+function startFit(m,t,match,run,button,fitTarget){
  if(job || !m || !t)return;button.disabled=true;
  const fitDetails={...m.fitDetails};
  const progress=el('div',null,run);progress.className='fit-progress';progress.setAttribute('role','status');
@@ -555,7 +562,7 @@ function startFit(m,t,match,run,button){
      }
      if(!data.choices || !result)return;
      stopJob();
-     comparison={version:2,time:Date.now(),name:m.name,fitDetails,target:t.name,mainOnly:!match,result,allowed,choices:data.choices,raw:m.points,targetPoints:t.points};
+     comparison={version:2,time:Date.now(),name:m.name,fitDetails,target:t.name,mainOnly:!match,result,allowed,choices:data.choices,raw:m.points,targetPoints:fitTarget,trebleLimited:fitTarget!==t.points};
      if(m.leftPoints?.length && m.rightPoints?.length)comparison.stereo={
        left:m.leftPoints,right:m.rightPoints,leftLevel:m.leftLevelDb,rightLevel:m.rightLevelDb
      };
@@ -563,7 +570,7 @@ function startFit(m,t,match,run,button){
      if(saved===false)status('The comparison is open. This phone could not save it locally.');
      window.scrollTo(0,0);
    };
-   job.postMessage({raw:m.points,target:t.points,match,plus:model||standalone,type:m.type,allBand:true});
+   job.postMessage({raw:m.points,target:fitTarget,match,plus:model||standalone,type:m.type,allBand:true});
  }catch(err){failed('Could not start the fitter. Try again.');}
 }
 function renderComparison(saved,parent){
@@ -617,7 +624,9 @@ function renderComparison(saved,parent){
  const heading=el('header',null,parent);heading.className='comparison-head';
  el('h2','Your fit comparison',heading);
  el('p',saved.name+' → '+saved.target,heading);
- chart(heading,[{name:'Measurement',points:saved.raw},{name:'Target',points:saved.targetPoints}]);
+ const targetLabel=saved.trebleLimited?'Playback target':'Target';
+ if(saved.trebleLimited)el('p','Large boosts above 10 kHz were limited. Fit scores use the playback target.',heading);
+ chart(heading,[{name:'Measurement',points:saved.raw},{name:targetLabel,points:saved.targetPoints}]);
  btn('Save all fits as TXT',saveAll,heading);
  const budget=el('section',null,parent);budget.className='fit-pane';
  el('h3','Best fit at each band limit',budget);
@@ -645,7 +654,7 @@ function renderComparison(saved,parent){
    const activeFilters=c?result.user[c.ui].filters:opt.filters;
    const corrected=Array.from({length:241},(_,i)=>{const hz=20*1000**(i/240);
      return [hz,Curves.at(saved.raw,hz)+activeFilters.reduce((v,f)=>v+Curves.response(hz,f,48000),0)];});
-   chart(box,[{name:'Predicted Main EQ',points:corrected},{name:'Target',points:saved.targetPoints}]);
+   chart(box,[{name:'Predicted Main EQ',points:corrected},{name:targetLabel,points:saved.targetPoints}]);
    if(opt.labels.length)el('small',opt.labels.join(' · '),box);
    if(opt.fallback)el('small',opt.fallback,box);
    const main=c?result.user[c.ui]:opt,filename=saved.name+' - '+opt.label;

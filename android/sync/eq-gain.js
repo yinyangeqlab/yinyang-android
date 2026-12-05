@@ -3,6 +3,26 @@ const EXPORT_RATES = [44100, 48000, 88200, 96000];
 const REFERENCE_RATE = 48000;
 const TARGET_HEADROOM = 2;
 
+// Prevent an extreme IEM treble null from setting the playback level for the whole preset.
+function phoneIemPlaybackTarget(raw, target) {
+ const startHz = 10000, endHz = 20000, maxBoost = 6;
+ const offset = Curves.at(target, 1000) - Curves.at(raw, 1000);
+ const frequencies = [...new Set([
+   ...target.map(([hz]) => hz),
+   ...raw.filter(([hz]) => hz >= startHz && hz <= endHz).map(([hz]) => hz),
+   ...Array.from({length: 121}, (_, i) => startHz * 2 ** (i / 120)),
+ ])].sort((a, b) => a - b);
+ const treble = frequencies.filter(hz => hz > startHz && hz <= endHz);
+ const boostAt = hz => Curves.at(target, hz) - Curves.at(raw, hz) - offset;
+ if (!treble.some(hz => boostAt(hz) > 12)) return target;
+ return frequencies.map(hz => {
+   const level = Curves.at(target, hz);
+   if (hz <= startHz || hz > endHz) return [hz, level];
+   const blend = Math.min(1, Math.log(hz / startHz) / Math.log(1.2));
+   return [hz, level - blend * Math.max(0, boostAt(hz) - maxBoost)];
+ });
+}
+
 function exportCoefficients(filter, rate) {
  if (filter.type !== 'LP' && filter.type !== 'HP') return Curves.peqCoefficients(filter, rate);
  const w = 2 * Math.PI * filter.hz / rate, c = Math.cos(w), a = Math.sin(w) / (2 * filter.q);

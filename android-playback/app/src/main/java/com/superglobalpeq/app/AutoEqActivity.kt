@@ -274,6 +274,7 @@ class AutoEqActivity : Activity() {
                 }
                 val result = when {
                     key.startsWith("headphone:") || key.startsWith("bundled-headphone:") -> targets.headphone(this, key)
+                    key == "target:continue" -> targets.continueToTargets()
                     key.isEmpty() -> targets.index()
                     else -> targets.curve(key)
                 }
