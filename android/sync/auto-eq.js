@@ -164,6 +164,10 @@ let catalogView='headphones',hitLimit=30,headphoneRows=publicHeadphones,headphon
 let targetSearchOpen=false,rankOrder='global',personalRanks=new Map(),rankState=null;
 let rankRequest=0,syncedRuns=[],selectedRun=0,refreshRankControls=null;
 let indexLoaded=false,indexRanked=false,needsWebsiteSession=false;
+let websiteTargetsAvailable=false;
+const catalogRefreshInterval=5*60*1000;
+const catalogCheckedAt={headphones:0,targets:0};
+let catalogConnection;
 const alphabetic=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'});
 function rankOf(row){
  if(rankOrder==='global')return row.globalRank;
@@ -226,13 +230,16 @@ function resultsForSearch(parent){
  else if(needsSession)
    el('p',head?'Start a website session to load the live measurement catalog.'
      :'Start a website session to load the full target list.',parent).setAttribute('role','status');
- else if(!head && indexPartial)el('p','Part of the website target catalog is unavailable.',parent).setAttribute('role','status');
+ else if(host==='phone-eq' && !head && indexLoaded && !websiteTargetsAvailable)
+   el('p',indexRows.length?'Website targets are unavailable. Showing fallback targets.'
+     :'Website targets are unavailable.',parent).setAttribute('role','status');
+ else if(!head && indexPartial)el('p','Part of the target list is unavailable.',parent).setAttribute('role','status');
  else if(!head && indexLoaded && !indexRanked && rankOrder==='global')
    el('p','Global rankings are temporarily unavailable.',parent).setAttribute('role','status');
- if(connected && needsSession)
+ if(host!=='phone-eq' && connected && needsSession)
    btn(head?'Continue to website measurements':'Continue to website targets',()=>requestTarget(null,true),parent);
  else if(connected && (searchMessage || !head && indexLoaded && (indexPartial || !indexRanked)))
-   btn('Retry',()=>requestTarget(null),parent);
+   btn(host==='phone-eq'?'Refresh list':'Retry',()=>requestTarget(null),parent);
  if(head){
    section(localKind==='ie'?'Public IEMs':'Public headphones',headphoneRows.filter(row=>row.type===localKind),
      requestTarget,{limited:true,enabled:connected});
@@ -251,7 +258,8 @@ function requestTarget(row,continueToWebsite=false){
  if(!list || waiting || !online())return;
  const head=catalogView==='headphones';
  const key=row?.key ?? (head?(continueToWebsite?'headphone:continue':'headphone:index'):continueToWebsite?'target:continue':'');
- waiting={id:++requestId,curve:!!row,continueToWebsite,name:row?.name,credit:row?.credit,catalog:catalogView,rows:[]};
+ if(!row && host==='phone-eq')catalogCheckedAt[catalogView]=Date.now();
+ waiting={id:++requestId,curve:!!row,continueToWebsite,name:row?.name,credit:row?.credit,catalog:catalogView,rows:[],scrollTop:list.scrollTop};
  searchMessage='';
  if(catalogView==='headphones' && row)draw();else resultsForSearch(list);
  Phone.targetRequest(waiting.id,key);
@@ -287,10 +295,37 @@ function targetReply(id,data,error){
      chooseTarget({name:request.name,points});return;
    }else{
      indexRows=data.rows;indexPartial=data.partial;indexRanked=data.ranked;needsWebsiteSession=data.needsWebsiteSession===true;indexLoaded=true;
+     websiteTargetsAvailable=data.websiteAvailable===true;
      if(request.continueToWebsite && !needsWebsiteSession)headphonesNeedSession=false;
    }
- }catch(e){searchMessage=request.catalog==='headphones' && !request.curve?'Could not refresh the site catalog. Showing the included catalog.':e.message;}
- if(list)resultsForSearch(list);else draw();
+ }catch(e){
+   searchMessage=e.message;
+   if(request.catalog==='headphones' && !request.curve){
+     searchMessage=host==='phone-eq' && headphonesLoaded
+       ? 'Could not refresh website measurements. Showing the last loaded list.'
+       : 'Could not refresh the site catalog. Showing the included catalog.';
+   }
+ }
+ if(list){
+   resultsForSearch(list);
+   if(host==='phone-eq' && !request.curve)list.scrollTop=request.scrollTop;
+ }else draw();
+}
+function refreshWebsiteCatalog(){
+ if(document.hidden)return;
+ const list=document.querySelector('#target-hits');
+ if(!list)return;
+ const connected=online();
+ if(connected!==catalogConnection){
+   if(connected && catalogConnection===false){
+     catalogCheckedAt.headphones=0;
+     catalogCheckedAt.targets=0;
+   }
+   catalogConnection=connected;
+   resultsForSearch(list);
+ }
+ if(connected && !waiting && !list.contains(document.activeElement)
+   && Date.now()-catalogCheckedAt[catalogView]>=catalogRefreshInterval)requestTarget(null);
 }
 function searchBox(parent,catalog){
  catalogView=catalog;
@@ -307,13 +342,17 @@ function searchBox(parent,catalog){
  };
  resultsForSearch(list);
  const loaded=catalog==='headphones'?headphonesLoaded||headphonesNeedSession:indexLoaded;
- if(!loaded && online() && !waiting && !searchMessage)requestTarget(null);
+ if(host==='phone-eq')refreshWebsiteCatalog();
+ else if(!loaded && online() && !waiting && !searchMessage)requestTarget(null);
  return list;
 }
 function closeTargetSearch(){
  if(!targetSearchOpen)return false;
  targetSearchOpen=false;refreshRankControls=null;
- if(waiting?.catalog==='targets'){requestId++;waiting=null;}
+ if(waiting?.catalog==='targets'){
+   if(host==='phone-eq' && !waiting.curve)catalogCheckedAt.targets=0;
+   requestId++;waiting=null;
+ }
  searchQuery='';searchMessage='';
  const dialog=document.querySelector('.target-lookup');
  if(dialog?.open)dialog.close();
@@ -414,15 +453,22 @@ function renderTargetLookup(parent){
  dialog.showModal();
 }
 window.addEventListener('offline',()=>{
+ if(host==='phone-eq'){refreshWebsiteCatalog();return;}
  const list=document.querySelector('#target-hits');
  if(!list && waiting?.catalog!=='headphones')return;
  requestId++;waiting=null;searchMessage='';
  if(list)resultsForSearch(list);else draw();
 });
 window.addEventListener('online',()=>{
+ if(host==='phone-eq'){refreshWebsiteCatalog();return;}
  const list=document.querySelector('#target-hits');
  if(list){resultsForSearch(list);if(!(catalogView==='headphones'?headphonesLoaded||headphonesNeedSession:indexLoaded))requestTarget(null);}
 });
+function startWebsiteCatalogRefresh(){
+ document.addEventListener('visibilitychange',refreshWebsiteCatalog);
+ // WebView can report online before Android validates the connection.
+ window.setInterval(refreshWebsiteCatalog,15000);
+}
 function chart(parent,series){
  const canvas=el('canvas',null,parent);canvas.width=700;canvas.height=156;canvas.className='fit-chart';
  canvas.setAttribute('role','img');canvas.setAttribute('aria-label',series.map(s=>s.name).join(' and ')+' frequency response from 20 Hz to 20 kHz, aligned at 1 kHz');

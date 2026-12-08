@@ -11,16 +11,27 @@ public final class TargetCatalog {
     private static final String SITE="https://yinyangeq.com";
     private static final String INDEX="https://raw.githubusercontent.com/yinyangeqlab/yinyang-eq-lab/main/site/data/autoeq-target-sources.json";
     private static final CookieManager visitor=new CookieManager(null,CookiePolicy.ACCEPT_ORIGINAL_SERVER);
+    private static final class WebsiteSessionRequired extends java.nio.file.AccessDeniedException {
+        WebsiteSessionRequired(String host){super(host);}
+    }
     private final Map<String,JSONObject> curves=new HashMap<>();
+    private final boolean automaticWebsiteSession;
+    private boolean hadWebsiteTargets;
     private String revision;
     private JSONArray headphones,bundledHeadphones;
+
+    public TargetCatalog(){this(false);}
+
+    public TargetCatalog(boolean automaticWebsiteSession){
+        this.automaticWebsiteSession=automaticWebsiteSession;
+    }
 
     public JSONObject headphoneIndex()throws Exception{
         JSONArray entries;
         try{
-            entries=new JSONObject(siteApi("/api/headphone-catalog",8*1024*1024)).getJSONArray("entries");
+            entries=new JSONObject(catalogApi("/api/headphone-catalog",8*1024*1024)).getJSONArray("entries");
         }catch(java.nio.file.AccessDeniedException denied){
-            if(openAccessEnabled())return new JSONObject().put("needsWebsiteSession",true);
+            if(!automaticWebsiteSession && openAccessEnabled())return new JSONObject().put("needsWebsiteSession",true);
             throw denied;
         }
         JSONArray rows=new JSONArray();
@@ -84,7 +95,8 @@ public final class TargetCatalog {
                 if(status!=303)throw new IOException("Website session request returned "+status);
                 return "";
             }
-            if(status==401 || status==403)throw new java.nio.file.AccessDeniedException(u.getHost());
+            if(status==401)throw new WebsiteSessionRequired(u.getHost());
+            if(status==403)throw new java.nio.file.AccessDeniedException(u.getHost());
             if(status!=200)throw new IOException("Target service returned "+status);
             try(InputStream in=c.getInputStream()){return OfflineFitter.read(in,limit);}
         }finally{c.disconnect();}
@@ -93,13 +105,25 @@ public final class TargetCatalog {
         return get(SITE+path,limit);
     }
 
+    private String catalogApi(String path,int limit)throws Exception{
+        if(!automaticWebsiteSession)return siteApi(path,limit);
+        synchronized(visitor){
+            try{
+                return siteApi(path,limit);
+            }catch(WebsiteSessionRequired missing){
+                continueToWebsite();
+                return siteApi(path,limit);
+            }
+        }
+    }
+
     private boolean openAccessEnabled()throws Exception{
         return !new JSONObject(siteApi("/api/invite-system",4096)).getBoolean("enabled");
     }
 
     public void continueToWebsite()throws Exception{
         if(!openAccessEnabled())throw new IOException("The live website catalog requires an invitation.");
-        // Submit the normal website form only after the listener chooses Continue.
+        // The public visitor session is also used by the Phone EQ catalog when it needs live data.
         request(SITE+"/access?return_to=%2Fshootout",0,true);
     }
 
@@ -117,9 +141,10 @@ public final class TargetCatalog {
 
     public JSONObject index()throws Exception{
         JSONArray rows=new JSONArray();Map<String,JSONObject> next=new HashMap<>();
+        String nextRevision=null;
         boolean website=false,sources=false,ranked=false,needsWebsiteSession=false;
         try{
-            JSONArray targets=new JSONArray(siteApi("/api/targets",12*1024*1024));
+            JSONArray targets=new JSONArray(catalogApi("/api/targets",12*1024*1024));
             for(int i=0;i<targets.length();i++){
                 JSONObject t=targets.getJSONObject(i);JSONArray points=t.optJSONArray("points");
                 if(points==null || points.length()<2 || points.length()>20000)continue;
@@ -129,9 +154,11 @@ public final class TargetCatalog {
             }website=true;
         }catch(java.nio.file.AccessDeniedException denied){
             try{
-                needsWebsiteSession=openAccessEnabled();
+                needsWebsiteSession=!automaticWebsiteSession && openAccessEnabled();
             }catch(Exception ignored){}
         }catch(Exception ignored){}
+        if(automaticWebsiteSession && hadWebsiteTargets && !website)
+            throw new IOException("Could not refresh website targets. Showing the last loaded list.");
         try{
             JSONObject catalog=new JSONObject(get(INDEX,512000));String rev=catalog.getString("revision");
             if(!rev.matches("[a-f0-9]{40}"))throw new IOException("Invalid catalogue revision.");
@@ -152,20 +179,23 @@ public final class TargetCatalog {
                     next.put(key,new JSONObject().put("file",file).put("hash",hash).put("column",cols==null?-1:k));
                     rows.put(row(key,id,name,t.optString("credit")).put("localId",localId));
                 }
-            }revision=rev;sources=true;
+            }nextRevision=rev;sources=true;
         }catch(Exception ignored){}
         if(!sources && !website && !needsWebsiteSession)throw new IOException("Target index unavailable. Try again.");
         try{
-            Map<String,Integer> ranks=needsWebsiteSession?Collections.emptyMap():globalRanks();
+            Map<String,Integer> ranks=needsWebsiteSession || automaticWebsiteSession && !website
+                    ?Collections.emptyMap():globalRanks();
             for(int i=0;i<rows.length();i++){
                 JSONObject entry=rows.getJSONObject(i);
                 Integer rank=ranks.get(entry.getString("id"));
                 if(rank!=null)entry.put("globalRank",rank);
             }
-            ranked=!needsWebsiteSession;
+            ranked=!needsWebsiteSession && (!automaticWebsiteSession || website);
         }catch(Exception ignored){}
+        hadWebsiteTargets=website;
+        revision=nextRevision;
         curves.clear();curves.putAll(next);
-        return new JSONObject().put("rows",rows).put("partial",!sources||!website)
+        return new JSONObject().put("rows",rows).put("partial",!sources||!website).put("websiteAvailable",website)
                 .put("needsWebsiteSession",needsWebsiteSession).put("ranked",ranked);
     }
     public JSONObject curve(String key)throws Exception{

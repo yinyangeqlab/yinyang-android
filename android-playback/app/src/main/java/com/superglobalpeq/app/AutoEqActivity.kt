@@ -53,7 +53,7 @@ class AutoEqActivity : Activity() {
     private val io = Executors.newSingleThreadExecutor()
     private val targetIO = Executors.newSingleThreadExecutor()
     private val updates = Executors.newSingleThreadExecutor()
-    private val targets = TargetCatalog()
+    private val targets = TargetCatalog(true)
     private lateinit var appearance: PhoneAppearance
     private lateinit var page: WebView
     private var themeIndex = 0
@@ -188,6 +188,7 @@ class AutoEqActivity : Activity() {
             override fun onPageFinished(view: WebView, url: String) {
                 if (ready) return
                 ready = true
+                js("startWebsiteCatalogRefresh()")
                 page.postVisualStateCallback(0, object : WebView.VisualStateCallback() {
                     override fun onComplete(requestId: Long) {
                         page.alpha = 1f
@@ -261,26 +262,24 @@ class AutoEqActivity : Activity() {
         targetIO.execute {
             try {
                 if (!online()) throw IOException(OFFLINE_INDEX)
-                if (key == "headphone:continue" || key == "target:continue") targets.continueToWebsite()
-                if (key == "headphone:index" || key == "headphone:continue") {
-                    val index = targets.headphoneIndex()
-                    val entries = index.optJSONArray("rows")
-                    val count = entries?.length() ?: 0
+                if (key == "headphone:index") {
+                    val entries = targets.headphoneIndex().getJSONArray("rows")
+                    val count = entries.length()
                     runOnUiThread {
                         var offset = 0
                         while (offset < count) {
                             val rows = JSONArray()
-                            for (i in offset until minOf(offset + 200, count)) rows.put(entries?.opt(i))
+                            for (i in offset until minOf(offset + 200, count)) rows.put(entries.get(i))
                             js("headphoneIndexPage($request,$rows)")
                             offset += 200
                         }
-                        js("targetReply($request,{needsWebsiteSession:${index.optBoolean("needsWebsiteSession")}},null)")
+                        js("targetReply($request,{},null)")
                     }
                     return@execute
                 }
                 val result = when {
                     key.startsWith("headphone:") || key.startsWith("bundled-headphone:") -> targets.headphone(this, key)
-                    key.isEmpty() || key == "target:continue" -> targets.index()
+                    key.isEmpty() -> targets.index()
                     else -> targets.curve(key)
                 }
                 runOnUiThread { js("targetReply($request,$result,null)") }
