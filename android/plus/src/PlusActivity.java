@@ -142,7 +142,7 @@ public final class PlusActivity extends AppearanceActivity {
             public void levels(PlusLevels next) {
                 levels = next;pairingState();
                 if (audioPanel != null) {
-                    audioPanel.update(next, deviceSettingsWritable(),connection.batteryEta);
+                    audioPanel.update(next, writable(), legacySettingsWritable(), connection.batteryEta);
                     updateChannelSwap();
                 }
                 updateDeviceInfo();
@@ -175,7 +175,7 @@ public final class PlusActivity extends AppearanceActivity {
     }
     private void retryDiscovery(){missingShown=false;connection.retry();}
     private boolean writable() { return PlusApply.supports(connection.status); }
-    private boolean deviceSettingsWritable() {
+    private boolean legacySettingsWritable() {
         return connection.status!=null && "1.0.3".equals(connection.status.firmware);
     }
 
@@ -295,7 +295,7 @@ public final class PlusActivity extends AppearanceActivity {
 
             audioPanel = new PlusAudioPanel(this, this::adjustVolume, this::changeDac, this::changeInput, this::chooseUsbMode, this::askChannelSwap, connection.label.endsWith(" · USB"), connection.address());
             body.addView(audioPanel);
-            audioPanel.update(levels, deviceSettingsWritable(),connection.batteryEta);
+            audioPanel.update(levels, writable(), legacySettingsWritable(), connection.batteryEta);
             audioPanel.inputPending(inputPending);
             updateChannelSwap();
         }
@@ -559,7 +559,7 @@ public final class PlusActivity extends AppearanceActivity {
         renderHeldDraft(body,ready);
         CompanionEditor.presetActions(body,presetsOpen,ready,()->{
             presetsOpen=!presetsOpen; render(true);
-        },"Save pair to 5K Plus",layered && ready && deviceSettingsWritable(),()->saveDevicePreset(PlusLibrary.PAIR),
+        },"Save pair to 5K Plus",layered && ready && writable(),()->saveDevicePreset(PlusLibrary.PAIR),
                 layered && ready,()->saveNamed(PlusLibrary.PAIR));
         CompanionEditor.files(body,ready,ready,pairFiles::pick,this::exportPair);
         if (presetsOpen) renderPresets(body);
@@ -701,7 +701,7 @@ public final class PlusActivity extends AppearanceActivity {
             body.addView(modeButton,-1,-2);
         }
         CompanionEditor.presetActions(body,presetsOpen,true,()->{presetsOpen=!presetsOpen;render(true);},
-                "Save to 5K Plus",deviceSettingsWritable(),()->nameDevicePreset(saveGroup),true,()->saveNamed(saveGroup));
+                "Save to 5K Plus",writable(),()->nameDevicePreset(saveGroup),true,()->saveNamed(saveGroup));
         eqFiles(body,bank);
         if(presetsOpen)renderPresets(body);
         responsePlot=CompanionEditor.graph(body,bank==0?ResponseTraces.Stage.MAIN:ResponseTraces.Stage.MATCH,graphInputs,
@@ -803,8 +803,8 @@ public final class PlusActivity extends AppearanceActivity {
         int stage=mode==PlusPreset.Mode.SHARED?2:pairedPage?0:currentBank;
         int g=loadTogether && pairFirst!=-1?1:stage;
         add(device,text("Device presets · "+PlusLibrary.GROUPS[g],16,INK,true),4);
-        if(catalogue==null && deviceSettingsWritable() && !applying && !requestCatalogue && !libraryBusy){
-            requestCatalogue=true;device.post(()->{if(page!=0 || !presetsOpen || !deviceSettingsWritable()){requestCatalogue=false;return;}loadCatalogue();});
+        if(catalogue==null && writable() && !applying && !requestCatalogue && !libraryBusy){
+            requestCatalogue=true;device.post(()->{if(page!=0 || !presetsOpen || !writable()){requestCatalogue=false;return;}loadCatalogue();});
         }
         if(catalogue!=null){
             if(stage==0){
@@ -828,8 +828,8 @@ public final class PlusActivity extends AppearanceActivity {
             for(int i=0;i<factory.length;i++){int slot=PlusLibrary.factory(i);add(factoryList,button(factory[i],false,()->openListed(g,slot)),1);}
             factoryList.setVisibility(showFactory?View.VISIBLE:View.GONE);
             factoryToggle.setOnCheckedChangeListener((v,on)->{showFactory=on;factoryList.setVisibility(on?View.VISIBLE:View.GONE);});
-        }else add(device,text(deviceSettingsWritable()?"Read the device to list stored presets.":connection.status==null?"Connect your 5K Plus to read stored presets.":"Device preset slots require firmware 1.0.3. Save a phone preset to keep this EQ.",14,MUTED,false),5);
-        if(deviceSettingsWritable())add(device,button("Refresh presets",false,this::loadCatalogue),4);
+        }else add(device,text(writable()?"Read the device to list stored presets.":connection.status==null?"Connect your 5K Plus to read stored presets.":"Device preset slots support firmware 1.0.3 and 1.0.4. Save a phone preset to keep this EQ.",14,MUTED,false),5);
+        if(writable())add(device,button("Refresh presets",false,this::loadCatalogue),4);
         add(body,text("Phone presets",16,INK,true),8);
         PresetShelf shelf=new PresetShelf(storage,"preset:");
         java.util.List<String> names=shelf.names();
@@ -859,7 +859,7 @@ public final class PlusActivity extends AppearanceActivity {
     }
 
     private void manageDeviceSlot(int group,int slot){
-        if(catalogue==null || !deviceSettingsWritable() || reversible.pending())return;
+        if(catalogue==null || !writable() || reversible.pending())return;
         String title=catalogue.title(group,slot);
         int preferred=storage.getInt("defaultSlot:"+group,-1);
         String[] choices={"Edit filters","Rename","Move to slot…",slot==preferred?"Clear default":"Set as default","Reset to Flat","Remove preset"};
@@ -934,11 +934,11 @@ public final class PlusActivity extends AppearanceActivity {
     }
 
     private void loadCatalogue(){
-        if(!deviceSettingsWritable() || libraryBusy || applying){requestCatalogue=false;return;}requestCatalogue=true;
+        if(!writable() || libraryBusy || applying){requestCatalogue=false;return;}requestCatalogue=true;
         libraryTask((link,packet)->{PlusLibrary c=PlusLibrary.read(link);return ()->{catalogue=c;if(page==0 && presetsOpen)render(true);};});
     }
     private void openListed(int group,int slot){
-        if(!deviceSettingsWritable() || libraryBusy || catalogue==null || reversible.pending())return;
+        if(!writable() || libraryBusy || catalogue==null || reversible.pending())return;
         if(loadTogether && group==0){pairFirst=slot;render(true);return;}
         int[] selected={pairFirst,-1,-1};selectSlot(catalogue,loadTogether?PlusLibrary.PAIR:group,group,selected,slot);
     }
@@ -946,13 +946,13 @@ public final class PlusActivity extends AppearanceActivity {
     private TextView pairingDetail;
     private void pairingState(){
         if(pairingButton==null)return;
-        boolean available=deviceSettingsWritable() && levels!=null && levels.hasPairingStatus;
+        boolean available=legacySettingsWritable() && levels!=null && levels.hasPairingStatus;
         pairingButton.setEnabled(available);
         if (!available) {
             pairingButton.setText("Turn off automatic pairing");
-            if (pairingDetail != null) pairingDetail.setText(deviceSettingsWritable()
+            if (pairingDetail != null) pairingDetail.setText(legacySettingsWritable()
                     ? "Reading Bluetooth pairing status from your 5K Plus…"
-                    : "Pairing control requires a connected 5K Plus with supported firmware.");
+                    : "Pairing control requires 5K Plus firmware 1.0.3.");
             return;
         }
         boolean automatic = levels.automaticPairing;
@@ -969,7 +969,7 @@ public final class PlusActivity extends AppearanceActivity {
                 + " Previously paired devices can still reconnect.");
     }
     private void changePairing(){
-        if(!deviceSettingsWritable() || levels==null || !levels.hasPairingStatus)return;
+        if(!legacySettingsWritable() || levels==null || !levels.hasPairingStatus)return;
         boolean enable=!levels.automaticPairing && !levels.pairing;
         if(connection.enqueue((link,state)->{
             try{PlusUsbProtocol.automaticPairing(link,state.packetSize,enable);}
@@ -1005,7 +1005,7 @@ public final class PlusActivity extends AppearanceActivity {
         if (connection.status != null) {
             pairingButton=button("Turn off automatic pairing",false,this::changePairing);
             add(status,pairingButton,6);pairingState();
-            pairingDetail=text(deviceSettingsWritable()?"Reading Bluetooth pairing status…":"Pairing control is unavailable for this firmware.",14,MUTED,false);
+            pairingDetail=text(legacySettingsWritable()?"Reading Bluetooth pairing status…":"Pairing control is unavailable for this firmware.",14,MUTED,false);
             add(status,pairingDetail,4);pairingState();
             CompanionActions.sectionTitle(status,"Device status");
             deviceInfo = text("",15,INK,false);
@@ -1095,7 +1095,7 @@ public final class PlusActivity extends AppearanceActivity {
     }
     private void saveDevicePreset(int group){
         if(group==PlusLibrary.PAIR){saveDevicePreset(group,-1,null);return;}
-        if(!deviceSettingsWritable()){toast("Device preset slots require 5K Plus firmware 1.0.3.");return;}
+        if(!writable()){toast("Device preset slots support 5K Plus firmware 1.0.3 and 1.0.4.");return;}
         libraryTask((link,packet)->{
             PlusLibrary listed=PlusLibrary.read(link);
             int tag=PlusLibrary.base(group);
@@ -1122,7 +1122,7 @@ public final class PlusActivity extends AppearanceActivity {
 
     private void saveDevicePreset(int group,int target,String previousName) {
         if(reversible.pending()){toast("Finish the EQ restoration check in Debug first.");return;}
-        if (!deviceSettingsWritable()) { toast("Device preset slots require 5K Plus firmware 1.0.3."); return; }
+        if (!writable()) { toast("Device preset slots support 5K Plus firmware 1.0.3 and 1.0.4."); return; }
         if (group==0 && draft[0].bands.size()>10) {
             showError("This USR bank holds 10 physical filters. Save a USR + SPK pair to retain the shared overflow, or save a 30-band EQ."); return;
         }
@@ -1145,7 +1145,7 @@ public final class PlusActivity extends AppearanceActivity {
         d.setOnShowListener(ignored -> d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String title=field.getText().toString().trim();
             if(title.isEmpty() || title.getBytes(StandardCharsets.UTF_8).length>32) { field.setError("Use 1–32 UTF-8 bytes."); return; }
-            if(!deviceSettingsWritable()){toast("Reconnect to a 5K Plus with firmware 1.0.3.");return;}
+            if(!writable()){toast("Reconnect to a 5K Plus with firmware 1.0.3 or 1.0.4.");return;}
             d.dismiss(); libraryTask((link,packet)-> {
                 int slot=PlusLibrary.save(link,packet,group,title,banks,target,previousName);
                 PlusPreset.Channel[][] physical=PlusLibrary.current(link,group);
@@ -1626,7 +1626,7 @@ public final class PlusActivity extends AppearanceActivity {
     private boolean swapPending() { return storage.contains(SWAP_JOURNAL); }
 
     private boolean canSwapChannels() {
-        return deviceSettingsWritable() && levels != null && !levels.voice && !applying && !libraryBusy
+        return legacySettingsWritable() && levels != null && !levels.voice && !applying && !libraryBusy
                 && !blind.active() && !blindBusy && !reversible.pending()
                 && (swapPending() || !storage.contains("pendingRevision"));
     }
@@ -1727,12 +1727,12 @@ public final class PlusActivity extends AppearanceActivity {
     }
 
     private void chooseUsbMode(PlusLevels shown,int target){
-        if(!deviceSettingsWritable() || !UsbMode.supported(target) || shown.usbMode==target)return;
+        if(!writable() || !UsbMode.supported(target) || shown.usbMode==target)return;
         int epoch=sessionEpoch;
         new AlertDialog.Builder(this).setTitle("Switch USB mode to "+UsbMode.values()[target].label+"?")
             .setMessage("USB audio may briefly disconnect. If the control link closes, reconnect to read the active mode.")
             .setNegativeButton("Cancel",null).setPositiveButton("Switch",(d,w)->{
-                if(epoch!=sessionEpoch || !deviceSettingsWritable()){toast("Reconnect and check the current USB mode.");return;}
+                if(epoch!=sessionEpoch || !writable()){toast("Reconnect and check the current USB mode.");return;}
                 if(applying || libraryBusy || reversible.pending() || channelSwapBusy || swapPending()){toast("Finish the current device operation before changing USB mode.");return;}
                 connection.enqueue((link,state)->{
                     try{
@@ -1745,7 +1745,8 @@ public final class PlusActivity extends AppearanceActivity {
             }).show();
     }
     private void changeInput(PlusLevels shown,int source) {
-        if(!deviceSettingsWritable() || inputPending)return;
+        boolean legacyInputControls = legacySettingsWritable();
+        if (!writable() || inputPending || (source == PlusLevels.USB_INPUT && !legacyInputControls)) return;
         int epoch=sessionEpoch;
         String address=connection.address();
         markInputPending(true);
@@ -1755,10 +1756,10 @@ public final class PlusActivity extends AppearanceActivity {
             try {
                 PlusLevels fresh=PlusLevels.read(link);
                 if(fresh.voice)throw new IOException("Wait for the call to finish.");
-                int phoneTransport=phoneMedia.routedTransport(address);
-                long playingPhone=fresh.activePhonePeer(phoneTransport);
+                int phoneTransport=legacyInputControls ? phoneMedia.routedTransport(address) : 0;
+                long playingPhone=legacyInputControls ? fresh.activePhonePeer(phoneTransport) : 0;
                 long targetPeer=fresh.bluetoothInputPeer(source);
-                boolean resumePhone=targetPeer!=0 && targetPeer==fresh.phonePeer(phoneTransport)
+                boolean resumePhone=legacyInputControls && targetPeer!=0 && targetPeer==fresh.phonePeer(phoneTransport)
                         && targetPeer==shown.bluetoothInputPeer(source) && !fresh.playingSelectedInput(shown,source);
                 boolean resumed=resumePhone && epoch==sessionEpoch && hasWindowFocus()
                         && phoneMedia.send(address,phoneTransport,false);
@@ -1814,7 +1815,7 @@ public final class PlusActivity extends AppearanceActivity {
         if(audioPanel!=null)audioPanel.inputPending(pending);
     }
     private void changeDac(PlusLevels shown, boolean amp, int choice) {
-        if (!deviceSettingsWritable() || channelSwapBusy || swapPending()) return;
+        if (!writable() || channelSwapBusy || swapPending()) return;
         connection.enqueue((link,state) -> {
             try {
                 if (PlusLevels.read(link).voice) throw new IOException("Wait for the call to finish.");
@@ -1823,7 +1824,7 @@ public final class PlusActivity extends AppearanceActivity {
         });
     }
     private void adjustVolume(PlusLevels shown, int target) {
-        if (!deviceSettingsWritable() || shown == null) return;
+        if (!writable() || shown == null) return;
         connection.enqueue((link,state) -> {
             try { PlusLevels.read(link).setGain(link, state.packetSize, shown, target); }
             catch (IOException e) { runOnUiThread(() -> toast(e.getMessage())); }

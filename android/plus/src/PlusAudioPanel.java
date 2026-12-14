@@ -14,9 +14,9 @@ final class PlusAudioPanel extends LinearLayout {
     private final CompanionActions.UsbModes usbModes;
     private static final int[] INPUT_IDS={1,2,PlusLevels.USB_INPUT};
     private final Button[] inputs=new Button[INPUT_IDS.length];
-    private final TextView inputState, overview;
+    private final TextView inputState, inputHelp, overview;
     private final AndroidAudioOptions androidAudio;
-    private boolean inputPending,inputWritable;
+    private boolean inputPending, inputWritable, usbInputWritable;
     private final LinearLayout meters;
     private final Switch volumeLock;
     interface DacChange { void set(PlusLevels shown, boolean amp, int choice); }
@@ -106,8 +106,7 @@ final class PlusAudioPanel extends LinearLayout {
             inputs[i]=CompanionActions.secondary(c,titles[i],()->{ if(shown!=null) inputChange.set(shown,selected); });
             row.addView(inputs[i],new LinearLayout.LayoutParams(0,-2,1));
         }
-        label(source,Build.VERSION.SDK_INT>=33 ? "Switching away can pause this phone’s media. Choose its Bluetooth input to resume."
-                : "Start playback on the input you want to hear.",14);
+        inputHelp = label(source, "Start playback on the input you want to hear.", 14);
         usbModes=new CompanionActions.UsbModes(c,(before,target)->{
             if(shown!=null && before!=target)usbChange.set(shown,target);
         });
@@ -138,7 +137,7 @@ final class PlusAudioPanel extends LinearLayout {
             }
         });
         refreshPhone();
-        update(null, false,"");
+        update(null, false, false, "");
     }
     private TextView label(LinearLayout panel,String title,int size) {
         TextView v = text(getContext(), title, size, size == 19 ? INK : MUTED, size == 19);
@@ -195,13 +194,19 @@ final class PlusAudioPanel extends LinearLayout {
                 button.setSelected(selected);
                 button.setTag(true);
             }
-            button.setEnabled(!inputPending && inputWritable && shown!=null && shown.canSelectInput(INPUT_IDS[i]));
+            boolean supported = INPUT_IDS[i] == PlusLevels.USB_INPUT ? usbInputWritable : inputWritable;
+            button.setEnabled(!inputPending && supported && shown != null && shown.canSelectInput(INPUT_IDS[i]));
         }
     }
 
-    void update(PlusLevels levels, boolean supported,String batteryEta) {
+    void update(PlusLevels levels, boolean supported, boolean legacyInputControls, String batteryEta) {
         shown = levels;
-        inputWritable=supported;
+        inputWritable = supported;
+        usbInputWritable = supported && legacyInputControls;
+        String inputInstruction = legacyInputControls && Build.VERSION.SDK_INT >= 33
+                ? "Switching away can pause this phone’s media. Choose its Bluetooth input to resume."
+                : "Start playback on the input you want to hear.";
+        if (!inputInstruction.contentEquals(inputHelp.getText())) inputHelp.setText(inputInstruction);
         PlusUsbProtocol.Status status=levels==null ? null : levels.status(
                 new PlusUsbProtocol.Status("",PlusPreset.Mode.LAYERED,null,null,0));
         androidAudio.updateStreamFormat(levels!=null && levels.playingBluetooth(),
