@@ -22,15 +22,28 @@ final class PlusDebugCheck {
         return id;
     }
     String run(PlusUsbProtocol.Transport link,PlusUsbProtocol.Status state) throws IOException {
-        if(!"1.0.3".equals(state.firmware)) throw new IOException("This check requires Plus firmware 1.0.3.");
+        if(!PlusApply.supports(state))throw new IOException("This check supports Plus firmware 1.0.3 and 1.0.4.");
         byte[] identity=identity(link);
+        requireQuietOutput(link);
+        if(pending()) return restore(link,state,identity);
+        Map<Integer,byte[]> before=PlusUsbProtocol.read(link,PlusApply.WORKING);
+        for(int id:PlusApply.WORKING)PlusUsbProtocol.required(before,id,PlusApply.length(id));
+        for(int group=0;group<PlusLibrary.GROUPS.length;group++){
+            requireQuietOutput(link);
+            checkBank(link,state,identity,group);
+        }
+        Map<Integer,byte[]> after=PlusUsbProtocol.read(link,PlusApply.WORKING);
+        for(int id:PlusApply.WORKING)if(!Arrays.equals(before.get(id),after.get(id)))
+            throw new IOException("The working EQ changed during verification.");
+        return "All three working EQ banks accepted an edit. Original banks, selectors and mode restored and verified.";
+    }
+    private static void requireQuietOutput(PlusUsbProtocol.Transport link)throws IOException{
         byte[] audio=read(link,0x51,16);
         int route=((audio[0]&255)|(audio[1]&255)<<8)>>7&15;
-        if(route!=3) throw new IOException("Unplug headphones before the reversible EQ check.");
-        if(pending()) return restore(link,state,identity);
-        int mode=(read(link,0x80,4)[0]&255)>>4;
-        if(mode>1) throw new IOException("Unknown EQ layout.");
-        int group=mode==1 ? 2 : 0, base=PlusLibrary.base(group);
+        if(route!=3)throw new IOException("Unplug headphones before the reversible EQ check.");
+    }
+    private void checkBank(PlusUsbProtocol.Transport link,PlusUsbProtocol.Status state,byte[] identity,int group)throws IOException{
+        int base=PlusLibrary.base(group);
         Map<Integer,byte[]> snapshot=PlusUsbProtocol.read(link,base,base+3);
         byte[] selector=PlusUsbProtocol.required(snapshot,base,4), before=PlusUsbProtocol.required(snapshot,base+3,PlusLibrary.size(group));
         byte[] after=edited(before);
@@ -49,7 +62,6 @@ final class PlusDebugCheck {
         } catch(IOException e){ failed=e; }
         String restored=restore(link,state,identity);
         if(failed!=null) throw new IOException(failed.getMessage()+" "+restored,failed);
-        return "Temporary working-bank edit verified. "+restored;
     }
     private static byte[] edited(byte[] before) {
         byte[] after=before.clone();
@@ -63,7 +75,7 @@ final class PlusDebugCheck {
             byte[] expected=new byte[6];in.readFully(expected);
             if(!Arrays.equals(id,expected)) throw new IOException("Reconnect the same Plus to restore this check.");
             int group=in.readUnsignedByte();
-            if(group!=0 && group!=2)throw new IOException("Unrecognized saved bank.");
+            if(group>=PlusLibrary.GROUPS.length)throw new IOException("Unrecognized saved bank.");
             int base=PlusLibrary.base(group);byte[] selector=new byte[4],before=new byte[PlusLibrary.size(group)];
             in.readFully(selector);in.readFully(before);
             byte[] current=read(link,base+3,before.length), active=read(link,base,4),temp=selector.clone();temp[3]=(byte)255;

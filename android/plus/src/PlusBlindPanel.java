@@ -142,7 +142,7 @@ final class PlusBlindPanel implements PlusBlindRound.Journal {
             host.add(body,host.text("The saved round could not be read. You can keep the current device EQ.",15,LabStyle.MUTED,false),6);
         }
         if(!ready){
-            host.add(body,host.text("Connect your linked 5K Plus with firmware 1.0.3 to audition and restore EQs.",14,LabStyle.MUTED,false),8);
+            host.add(body,host.text("Connect your linked 5K Plus with firmware 1.0.3 or 1.0.4 to audition and restore EQs.",14,LabStyle.MUTED,false),8);
             button(body,"Reconnect linked Plus",false,!busy,host::blindReconnect);
         }
         if(!notice.isEmpty())host.add(body,host.text(notice,14,LabStyle.MUTED,false),8);

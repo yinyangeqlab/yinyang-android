@@ -14,11 +14,16 @@ final class PlusApply {
     private final PlusUsbProtocol.Transport io;
     private final int packetSize;
 
+    static boolean supports(PlusUsbProtocol.Status status) {
+        return status!=null && ("1.0.3".equals(status.firmware) || "1.0.4".equals(status.firmware))
+                && status.packetSize>=40 && status.packetSize<=120;
+    }
+
     PlusApply(PlusUsbProtocol.Transport io, PlusUsbProtocol.Status status) throws IOException {
         this.io = io;
         packetSize = status.packetSize;
-        if (!"1.0.3".equals(status.firmware) || packetSize < 40 || packetSize > 120)
-            throw new ProtocolException("This preview supports live EQ on 5K Plus firmware 1.0.3.");
+        if (!supports(status))
+            throw new ProtocolException("Live EQ supports 5K Plus firmware 1.0.3 and 1.0.4.");
     }
 
     static byte[] preset(byte[] previous, PlusPreset.Channel[] channels, int slots) throws IOException {

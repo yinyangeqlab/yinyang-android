@@ -35,8 +35,8 @@ android {
         applicationId = "com.yinyangeq.android.playback"
         minSdk = 33
         targetSdk = 36
-        versionCode = 22
-        versionName = "0.4.4"
+        versionCode = 24
+        versionName = "0.4.6"
     }
     buildTypes.getByName("debug") {
         if (providers.gradleProperty("phoneEqPreview").isPresent) applicationIdSuffix = ".gainpreview"

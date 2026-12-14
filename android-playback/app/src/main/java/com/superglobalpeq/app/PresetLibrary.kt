@@ -46,7 +46,13 @@ internal class PresetLibrary(private val preferences: SharedPreferences) {
 
     fun saveAndSelect(preset: EqPreset) = synchronized(libraryLock) {
         val serialized = preset.toJson().toString()
-        preferences.edit().putString(PREFIX + preset.id, serialized).putString(SELECTED, serialized).apply()
+        val key = PREFIX + preset.id
+        val previous = preferences.getString(key, null)
+        val selection = preferences.getString(SELECTED, null)
+        if (!preferences.edit().putString(key, serialized).putString(SELECTED, serialized).commit()) {
+            preferences.edit().putString(key, previous).putString(SELECTED, selection).apply()
+            throw IOException("Could not save the preset. Check available storage and try again.")
+        }
     }
 
     fun delete(id: String): Boolean = synchronized(libraryLock) {

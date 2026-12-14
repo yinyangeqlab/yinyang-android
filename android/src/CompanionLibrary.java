@@ -25,7 +25,7 @@ abstract class CompanionLibrary extends AppearanceActivity {
     private WebView page;private LibraryGrant grant;private boolean busy,ready,away;
     private boolean autoEq,returnToLibrary;
     private volatile OfflineFitter fitter;
-    private final TargetCatalog targets=new TargetCatalog();
+    private TargetCatalog targets;
     private final ExecutorService targetIO=Executors.newSingleThreadExecutor();
     private static final String OFFLINE_INDEX="Please restore your internet connection to resume indexing";
     private boolean online(){
@@ -36,23 +36,22 @@ abstract class CompanionLibrary extends AppearanceActivity {
     private void requestTargets(int request,String key){
         targetIO.execute(()->{
             try{
-                if(!online())throw new IOException(OFFLINE_INDEX);
-                if(key.equals("headphone:continue") || key.equals("target:continue"))targets.continueToWebsite();
-                if(key.equals("headphone:index") || key.equals("headphone:continue")){
-                    JSONObject index=targets.headphoneIndex();
-                    JSONArray entries=index.optJSONArray("rows");
+                boolean connected=online();
+                boolean headphone=key.startsWith("headphone:") || key.startsWith("bundled-headphone:");
+                if(headphone && !connected)throw new IOException(OFFLINE_INDEX);
+                if(key.equals("headphone:index")){
+                    JSONArray entries=targets.headphoneIndex().getJSONArray("rows");
                     runOnUiThread(()->{
-                        for(int offset=0;entries!=null && offset<entries.length();offset+=200){
+                        for(int offset=0;offset<entries.length();offset+=200){
                             JSONArray page=new JSONArray();
                             for(int i=offset;i<Math.min(offset+200,entries.length());i++)page.put(entries.opt(i));
                             js("headphoneIndexPage("+request+","+page+")");
                         }
-                        js("targetReply("+request+",{needsWebsiteSession:"+index.optBoolean("needsWebsiteSession")+"},null)");
+                        js("targetReply("+request+",{},null)");
                     });
                     return;
                 }
-                JSONObject result=key.startsWith("headphone:") || key.startsWith("bundled-headphone:")
-                        ?targets.headphone(this,key):key.isEmpty() || key.equals("target:continue")?targets.index():targets.curve(key);
+                JSONObject result=headphone?targets.headphone(this,key):targets.target(key,connected);
                 runOnUiThread(()->js("targetReply("+request+","+result.toString()+",null)"));
             }catch(Exception e){
                 if((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE)!=0)
@@ -75,7 +74,7 @@ abstract class CompanionLibrary extends AppearanceActivity {
     abstract void receive(String title,String shared,String match,String graph,boolean generated);
     abstract void compareFits(String payload);
     @Override public void onCreate(Bundle state){
-        super.onCreate(state);grant=new LibraryGrant(this);
+        super.onCreate(state);grant=new LibraryGrant(this);targets=new TargetCatalog(this);
         if(state!=null)pendingFitExport=state.getString("fitExport");
         LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setBackgroundColor(BG);
         root.setOnApplyWindowInsetsListener((v,i)->{AppearanceActivity.applyInsets(v,i);return i;});
@@ -130,6 +129,7 @@ abstract class CompanionLibrary extends AppearanceActivity {
             @Override public void onPageFinished(WebView v,String url){
                 if(ready)return;ready=true;
                 if(autoEq!=firstTab)showTab();
+                js("startWebsiteCatalogRefresh()");
                 page.postVisualStateCallback(0,new WebView.VisualStateCallback(){
                     @Override public void onComplete(long id){page.setAlpha(1f);loading.setVisibility(android.view.View.GONE);}
                 });

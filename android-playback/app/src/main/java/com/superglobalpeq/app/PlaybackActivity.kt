@@ -53,6 +53,8 @@ import com.superglobalpeq.app.model.EqPreset
 import com.yinyangeq.qudelixprobe.ReportClient
 import rikka.shizuku.Shizuku
 import java.io.IOException
+import java.text.DateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
 
@@ -102,6 +104,9 @@ class PlaybackActivity : Activity() {
     private lateinit var exportActions: LinearLayout
     private lateinit var reviewForm: LinearLayout
     private lateinit var reviewActions: LinearLayout
+    private lateinit var saveReview: Button
+    private lateinit var cancelReview: Button
+    private lateinit var saveStatus: TextView
     private lateinit var importNote: TextView
     private lateinit var footer: LinearLayout
     private lateinit var playbackStatus: TextView
@@ -122,6 +127,8 @@ class PlaybackActivity : Activity() {
     private var backRegistered = false
     private var playingPresetId: String? = null
     private var incoming: EqPreset? = null
+    private var savingPreset = false
+    private var saveError = ""
     private var skippedLines = 0
     private var showFilters = false
     private var renderedDetails: EqPreset? = null
@@ -366,12 +373,16 @@ class PlaybackActivity : Activity() {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
         footer.addView(playbackStatus, spaced(9))
+        saveStatus = label("", 14, appearance.ink).apply {
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        footer.addView(saveStatus, spaced(8))
+        cancelReview = navButton("Cancel review") { navigate(reviewParent) }
+        saveReview = navButton("Save & select", prominent = true, action = ::acceptPreset)
         reviewActions = LinearLayout(this).apply {
             isBaselineAligned = false
-            addView(navButton("Cancel review") { navigate(reviewParent) },
-                LinearLayout.LayoutParams(0, -1, 1f))
-            addView(navButton("Save & select", prominent = true, action = ::acceptPreset),
-                LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = dp(8) })
+            addView(cancelReview, LinearLayout.LayoutParams(0, -1, 1f))
+            addView(saveReview, LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = dp(8) })
         }
         footer.addView(reviewActions, spaced(8))
         stop = button("Stop phone EQ", prominent = true) {
@@ -582,6 +593,8 @@ class PlaybackActivity : Activity() {
 
     private inner class PresetRows : BaseAdapter() {
         var items = emptyList<EqPreset>()
+        var nameCounts = emptyMap<String, Int>()
+        private val savedAtFormat = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.MEDIUM)
         override fun getCount(): Int = items.size
         override fun getItem(position: Int): EqPreset = items[position]
         override fun getItemId(position: Int): Long = position.toLong()
@@ -616,10 +629,16 @@ class PlaybackActivity : Activity() {
             row.isActivated = isSelected
             val title = row.getChildAt(0) as LinearLayout
             (title.getChildAt(0) as TextView).text = preset.name
-            (title.getChildAt(1) as TextView).text = PresetKind.of(preset).label + state
+            val savedDetails = if ((nameCounts[preset.name] ?: 0) > 1) {
+                val target = preset.fit?.target?.takeIf { it.isNotBlank() }
+                listOfNotNull(target, savedAtFormat.format(Date(preset.updatedAtEpochMs))).joinToString(" · ")
+            } else ""
+            val summary = listOf(PresetKind.of(preset).label + state, savedDetails)
+                .filter(String::isNotEmpty).joinToString("\n")
+            (title.getChildAt(1) as TextView).text = summary
             title.setOnClickListener { selectPreset(preset.id) }
             (row.getChildAt(1) as Button).apply {
-                contentDescription = "Delete ${preset.name}"
+                contentDescription = listOf("Delete ${preset.name}", savedDetails).filter(String::isNotEmpty).joinToString(", ")
                 setOnClickListener { confirmDeletePreset(preset) }
             }
             return row
@@ -660,6 +679,7 @@ class PlaybackActivity : Activity() {
     private fun updateLibrary(resetScroll: Boolean = false) {
         val terms = query.text.toString().trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
         val chosen = kind
+        rows.nameCounts = saved.groupingBy(EqPreset::name).eachCount()
         rows.items = saved.filter { preset ->
             val type = PresetKind.of(preset)
             val fields = listOf(preset.name, type.label) + preset.fit?.let {
@@ -686,10 +706,11 @@ class PlaybackActivity : Activity() {
     }
 
     private fun navigate(next: Screen) {
-        if (screen == next) return
+        if (screen == next || savingPreset) return
         hideKeyboard()
         if (screen == Screen.REVIEW) {
             incoming = null
+            saveError = ""
             skippedLines = 0
             showFilters = false
         }
@@ -1017,6 +1038,11 @@ class PlaybackActivity : Activity() {
         val homeScreen = screen == Screen.HOME
         footer.visible(!keyboardVisible && (reviewing || state.busy || state.running || ready && homeScreen))
         reviewActions.visible(reviewing)
+        saveStatus.visible(reviewing && saveError.isNotEmpty())
+        saveStatus.update(saveError)
+        saveReview.isEnabled = !savingPreset
+        saveReview.update(if (savingPreset) "Saving…" else "Save & select")
+        cancelReview.isEnabled = !savingPreset
         playbackStatus.visible(ready && homeScreen || state.busy || state.running)
         playbackStatus.update(state.message)
         val mode = selected?.let { PresetPlaybackMode.forPreset(it, pairedMode) }
@@ -1098,6 +1124,10 @@ class PlaybackActivity : Activity() {
     }
 
     private fun stagePreset(read: () -> EqualizerApoParser.ParseResult) {
+        if (savingPreset) {
+            Toast.makeText(this, "Try importing again after the current preset saves.", Toast.LENGTH_SHORT).show()
+            return
+        }
         val sequence = ++request
         reader.execute {
             val result = runCatching(read)
@@ -1106,6 +1136,7 @@ class PlaybackActivity : Activity() {
                 result.onSuccess {
                     if (screen != Screen.REVIEW) reviewParent = screen
                     incoming = it.preset
+                    saveError = ""
                     reviewName.setText(it.preset.name)
                     skippedLines = it.warnings.size
                     showFilters = false
@@ -1123,15 +1154,30 @@ class PlaybackActivity : Activity() {
     }
 
     private fun acceptPreset() {
+        if (savingPreset) return
         val preset = incoming?.copy(name = PresetInput.title(reviewName.text.toString())) ?: return
-        library.saveAndSelect(preset)
-        selected = preset
-        pairedMode = PresetPlaybackMode.BOTH
-        saved = library.load()
-        updateLibrary()
-        navigate(Screen.HOME)
-        home.scrollTo(0, 0)
-        Toast.makeText(this, "Saved to your preset library.", Toast.LENGTH_SHORT).show()
+        request++
+        savingPreset = true
+        saveError = ""
+        hideKeyboard()
+        refresh()
+        reader.execute {
+            val result = runCatching { library.saveAndSelect(preset) }
+            handler.post {
+                if (isDestroyed) return@post
+                savingPreset = false
+                result.onSuccess {
+                    reloadLibrary()
+                    pairedMode = PresetPlaybackMode.BOTH
+                    navigate(Screen.HOME)
+                    home.scrollTo(0, 0)
+                    Toast.makeText(this, "Saved to your preset library.", Toast.LENGTH_SHORT).show()
+                }.onFailure { error ->
+                    saveError = if (error is IOException) error.message.orEmpty() else "Could not save the preset."
+                    refresh()
+                }
+            }
+        }
     }
 
     @Deprecated("Uses the Android system document picker.")

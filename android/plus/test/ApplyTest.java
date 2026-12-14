@@ -83,7 +83,7 @@ final class ApplyTest {
         for (int packetSize : new int[]{40,120}) {
             Device d = new Device();
             byte[] attrs = Arrays.copyOf(d.state.get(0xa3), 12); attrs[0] |= 1;
-            PlusApply apply = new PlusApply(d, status("1.0.3", packetSize));
+            PlusApply apply = new PlusApply(d, status("1.0.4", packetSize));
             apply.apply(PlusPreset.Mode.LAYERED, plan);
             byte[] spk = d.state.get(0xa3);
             ByteBuffer bytes = ByteBuffer.wrap(spk).order(ByteOrder.LITTLE_ENDIAN);
@@ -136,6 +136,10 @@ final class ApplyTest {
                 }
             }
         }
+        expect(PlusApply.supports(status("1.0.3",120)));
+        expect(PlusApply.supports(status("1.0.4",120)));
+        expect(!PlusApply.supports(status("1.0.4",39)));
+        expect(!PlusApply.supports(status("1.0.4",121)));
         Device d = new Device();
         try { new PlusApply(d, status("2.0.0",120)); throw new AssertionError(); }
         catch (IOException expected) { expect(d.writes == 0); }

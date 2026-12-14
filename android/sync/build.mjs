@@ -12,10 +12,10 @@ const {compileCompanionFitter}=await import(pathToFileURL(path.join(source,'../s
 const {worker,manifest}=compileCompanionFitter(engine);
 const dest=process.argv[2];fs.mkdirSync(dest,{recursive:true});
 fs.writeFileSync(path.join(dest,'fitter-version.txt'),manifest.sha256);
-const parser=await build({stdin:{contents:"export {parseCurve} from './curves';export {response,peqCoefficients} from './autoeq';export {averageChannels,at} from './channel-balance';",resolveDir:path.join(source,'lib')},bundle:true,format:'iife',globalName:'Curves',write:false,tsconfig:path.join(source,'tsconfig.json')});
+const parser=await build({stdin:{contents:"export {parseCurve} from './curves';export {response,peqCoefficients} from './autoeq';export {averageChannels,at} from './channel-balance';",resolveDir:path.join(source,'lib')},absWorkingDir:workspace,bundle:true,format:'iife',globalName:'Curves',write:false,tsconfig:path.join(source,'tsconfig.json')});
 // Website export formats come from a separate pinned snapshot so the fitter worker stays unchanged.
 const exportSite=process.env.YINYANG_EXPORT_SITE || path.join(workspace,'work/platform-export-242/site');
-const exportsBundle=await build({stdin:{contents:"export {buildPlatformEq,platformEqIssue,supportsContents,EXPORT_DESTINATIONS} from './platform-eq-export';",resolveDir:path.join(exportSite,'lib')},bundle:true,format:'iife',globalName:'PlatformExports',write:false,tsconfig:path.join(exportSite,'tsconfig.json')});
+const exportsBundle=await build({stdin:{contents:"export {buildPlatformEq,platformEqIssue,supportsContents,EXPORT_DESTINATIONS} from './platform-eq-export';",resolveDir:path.join(exportSite,'lib')},absWorkingDir:workspace,bundle:true,format:'iife',globalName:'PlatformExports',write:false,tsconfig:path.join(exportSite,'tsconfig.json')});
 const publicEntries=['autoeq-catalog.json','jaysaudio-catalog.json'].flatMap(file=>
   JSON.parse(fs.readFileSync(path.join(source,'data',file),'utf8')).entries);
 fs.writeFileSync(path.join(dest,'headphone-catalog.json'),JSON.stringify(publicEntries));

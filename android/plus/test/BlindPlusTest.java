@@ -69,7 +69,7 @@ final class BlindPlusTest {
         ApplyTest.expect(disk.read().interrupted());d.lost=false;
         disk.read().end(hw,OWNER,disk);original(d,initial);
         d.state.get(0x80)[0]=(byte)0xf0;rejects(()->PlusBlindRound.start(hw,OWNER,first,second,false,disk));
-        rejects(()->new PlusApply(d,new PlusUsbProtocol.Status("1.0.4",PlusPreset.Mode.LAYERED,null,null,120)));
+        rejects(()->new PlusApply(d,new PlusUsbProtocol.Status("1.0.5",PlusPreset.Mode.LAYERED,null,null,120)));
         System.out.println("PASS Plus blind round: device binding, randomized persistent labels, both verified sides before reveal, mixed layouts, journal failures, interrupted auditions/restores and external-edit protection.");
     }
 }

@@ -53,7 +53,7 @@ class AutoEqActivity : Activity() {
     private val io = Executors.newSingleThreadExecutor()
     private val targetIO = Executors.newSingleThreadExecutor()
     private val updates = Executors.newSingleThreadExecutor()
-    private val targets = TargetCatalog(true)
+    private val targets by lazy { TargetCatalog(this) }
     private lateinit var appearance: PhoneAppearance
     private lateinit var page: WebView
     private var themeIndex = 0
@@ -261,7 +261,9 @@ class AutoEqActivity : Activity() {
     private fun requestTargets(request: Int, key: String) {
         targetIO.execute {
             try {
-                if (!online()) throw IOException(OFFLINE_INDEX)
+                val connected = online()
+                val headphone = key.startsWith("headphone:") || key.startsWith("bundled-headphone:")
+                if (headphone && !connected) throw IOException(OFFLINE_INDEX)
                 if (key == "headphone:index") {
                     val entries = targets.headphoneIndex().getJSONArray("rows")
                     val count = entries.length()
@@ -277,11 +279,7 @@ class AutoEqActivity : Activity() {
                     }
                     return@execute
                 }
-                val result = when {
-                    key.startsWith("headphone:") || key.startsWith("bundled-headphone:") -> targets.headphone(this, key)
-                    key.isEmpty() -> targets.index()
-                    else -> targets.curve(key)
-                }
+                val result = if (headphone) targets.headphone(this, key) else targets.target(key, connected)
                 runOnUiThread { js("targetReply($request,$result,null)") }
             } catch (failure: Exception) {
                 if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
