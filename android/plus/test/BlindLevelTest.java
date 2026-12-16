@@ -77,6 +77,27 @@ final class BlindLevelTest {
         restored.choose(0,journal);
         PlusBlindRound.read(journal.bytes).end(io,"unit",journal);
         for(int reg:PlusApply.WORKING)ApplyTest.expect(Arrays.equals(baseline.get(reg),fixture.state.get(reg)));
+        // A bypassed baseline cannot be attenuated. Decline the matched round before touching
+        // hardware or saving a journal, then permit an explicit unmatched round.
+        ApplyTest.Device bypassed=new ApplyTest.Device();
+        PlusApply bypassedIo=new PlusApply(bypassed,new PlusUsbProtocol.Status("1.0.4",PlusPreset.Mode.LAYERED,null,null,120));
+        Map<Integer,byte[]> bypassedBefore=bypassedIo.read(PlusApply.WORKING);
+        PlusBlindRound.Choice quiet=new PlusBlindRound.Choice("Quiet",PlusPreset.Mode.SHARED,
+                PlusPreset.banks(PlusPreset.Mode.SHARED,channel(-60),flat,flat,false));
+        try {
+            PlusBlindRound.start(bypassedIo,"unit",PlusBlindRound.Choice.device(),quiet,true,journal);
+            throw new AssertionError("A matched round should reject a bypassed baseline.");
+        } catch(PlusBlindLevel.Unavailable expected){
+            ApplyTest.expect(journal.bytes==null && bypassed.writes==0);
+        }
+        PlusBlindRound unmatched=PlusBlindRound.start(bypassedIo,"unit",PlusBlindRound.Choice.device(),quiet,false,journal);
+        ApplyTest.expect(!unmatched.levelMatched && unmatched.playing()==-1 && bypassed.writes==0);
+        int candidate=unmatched.round.source(0)==1?0:1;
+        unmatched.hear(candidate,bypassedIo,"unit",journal);
+        ApplyTest.expect(PlusBlindRound.read(journal.bytes).playing()==candidate);
+        PlusBlindRound.read(journal.bytes).end(bypassedIo,"unit",journal);
+        ApplyTest.expect(journal.bytes==null);
+        for(int reg:PlusApply.WORKING)ApplyTest.expect(Arrays.equals(bypassedBefore.get(reg),bypassed.state.get(reg)));
         System.out.println("PASS modeled 5K Plus loudness matching: known trims, asymmetric stereo power, headroom, shared spill, 30-band mode, matched journal/restore, disabled and unsupported stages, and attenuation limits.");
     }
 }

@@ -76,6 +76,8 @@ public final class DeviceWorkbench extends AppearanceActivity {
     private boolean disconnected;
     private final String[] hardwareTitles = new String[2];
     private boolean presetsOpen, showFactory;
+    private boolean phonePresets=true, presetComparison, presetPreview;
+    private String presetQuery="";
     private CompanionResponse inlinePlot;
     private FilterTable.SyncStatus inlineStatus;
     private LinearLayout eqMenu;
@@ -182,6 +184,10 @@ public final class DeviceWorkbench extends AppearanceActivity {
         usbPage = audio && state != null && state.getBoolean("usbPage");
         if (state != null) {
             presetsOpen=state.getBoolean("presetsOpen");
+            phonePresets=state.getBoolean("phonePresets",true);
+            presetQuery=state.getString("presetQuery","");
+            presetComparison=state.getBoolean("presetComparison");
+            presetPreview=state.getBoolean("presetPreview");
             audioPanel = state.getInt("audioPanel");
             usbPanel = state.getInt("usbPanel");
         }
@@ -372,6 +378,10 @@ public final class DeviceWorkbench extends AppearanceActivity {
         pairFiles.saveState(b);
         b.putBoolean("pairedPage", pairedPage);
         b.putBoolean("presetsOpen",presetsOpen);
+        b.putBoolean("phonePresets",phonePresets);
+        b.putString("presetQuery",presetQuery);
+        b.putBoolean("presetComparison",presetComparison);
+        b.putBoolean("presetPreview",presetPreview);
         b.putBoolean("usbPage",usbPage);
         b.putInt("audioPanel", audioPanel);
         b.putInt("usbPanel", usbPanel);
@@ -438,7 +448,9 @@ public final class DeviceWorkbench extends AppearanceActivity {
     private interface Job {
         String run(int generation) throws Exception;
     }
-    private void work(String operation, Job job) {
+    private void work(String operation, Job job) { work(operation,job,null); }
+
+    private void work(String operation, Job job,Runnable onSuccess) {
         if (busy || workerOutstanding || !visible)
             return;
         final boolean typing=operation.equals("Sync filter values");
@@ -528,6 +540,7 @@ public final class DeviceWorkbench extends AppearanceActivity {
                     feedback = outcome;
                     draw();
                 }
+                if(success && onSuccess!=null)onSuccess.run();
                 Runnable volume = deferredAudioChange;
                 deferredAudioChange = null;
                 if (volume != null && success) volume.run();
@@ -1286,7 +1299,7 @@ public final class DeviceWorkbench extends AppearanceActivity {
         boolean peq=main.eq.parametric() && match.eq.parametric();
         CompanionEditor.presetName(body,pairTitle(),ready,()->renameDraft(true));
         drawPower();
-        CompanionEditor.presetActions(body,false,ready,this::browsePairs,"Save to 5K",false,()->{},
+        CompanionEditor.presetActions(body,false,ready,this::togglePresetPicker,"Save to 5K",false,()->{},
                 ready && peq,this::savePair);
         CompanionEditor.files(body,ready,ready && peq,pairFiles::pick,()->exportPair(main,match));
         if (peq) {
@@ -1409,6 +1422,16 @@ public final class DeviceWorkbench extends AppearanceActivity {
     }
     private void drawComparison() {
         boolean blind = blind();
+        if(presetPreview && round!=null){
+            text(body,pairNames[1],20);
+            text(body,"Temporary Main EQ · Channel Match stays as set.",14);
+            if(audition)button(body,"End & restore",this::endComparison,!busy && fresh);
+            else button(body,"Preview without saving",()->listen(round.source(0)==1?0:1),presetAuditionReady());
+            if(!fresh && !busy && address!=null)action(body,"Refresh from 5K",this::refresh,true);
+            return;
+        }
+        if(presetComparison)
+            text(body,"Play any track. Main EQ switches while your current Channel Match stays fixed.",14);
         if (round == null && !audition) {
             Switch mode = new Switch(this);
             LabStyle.toggleLabel(mode,"Blind A/B",blind);
@@ -1429,7 +1452,7 @@ public final class DeviceWorkbench extends AppearanceActivity {
             row.setGravity(Gravity.CENTER_VERTICAL);
             body.addView(row);
             TextView letter = text(row, blind && round==null ? String.valueOf(i+1) : i==0 ? "A" : "B", 24);
-            letter.setTextColor(i==0 ? LabStyle.BLUE : LabStyle.CORAL);
+            letter.setTextColor(CompanionPresetPicker.comparisonColor(this,i));
             TextView label = text(row, pair[side]==null ? "Choose an EQ" : pairNames[side], 16);
             label.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
             if (round==null) action(row, pair[i]==null ? "Choose…" : "Change…", () -> chooseSide(side), !busy && !audition);
@@ -1463,21 +1486,16 @@ public final class DeviceWorkbench extends AppearanceActivity {
             button(body,"Start blind round",this::newRound,have && !busy);
             return;
         }
-        LinearLayout controls = new LinearLayout(this);
-        body.addView(controls);
-        for (int i = 0; i < 2; i++) {
-            int side = i;
-            Button b = button(controls, (heard==i ? "Playing " : "Hear ") + (i==0 ? "A" : "B"), () -> listen(side), canListen && heard != i);
-            LabStyle.tab(b, heard==i);
-            b.setSelected(heard == i);
-            b.setLayoutParams(new LinearLayout.LayoutParams(0,dp(48),1));
-        }
+        CompanionPresetPicker.hear(body,heard,canListen,this::listen);
         if (round != null && round.hidden()) {
             text(body,"Listen to both sides, then pick your favorite to reveal the EQs.",14);
             rowButtons("Prefer A","Prefer B",() -> vote(0),() -> vote(1),
                     !busy && round.heardMask==3,!busy && round.heardMask==3);
         } else if (round != null) {
-            button(body,"New blind round",this::newRound,!busy);
+            if(presetComparison){
+                CompanionPresetPicker.detail(body,"Saving first restores the starting EQ. Only Main EQ was compared.");
+                button(body,"Save your choice…",this::saveComparisonChoice,!busy && fresh && audition);
+            }else button(body,"New blind round",this::newRound,!busy);
         }
         if (audition) {
             button(body,"End & restore",this::endComparison,!busy);
@@ -1508,7 +1526,7 @@ public final class DeviceWorkbench extends AppearanceActivity {
         audition = active;
     }
     private void listen(int i) {
-        boolean normalize = records.getBoolean(matchKey(),true);
+        boolean normalize = !presetPreview && records.getBoolean(matchKey(),true);
         work("Hear A/B side", g -> {
             ensureWrite();
             if (comparisonLink == null) comparisonLink = open(g);
@@ -1524,10 +1542,12 @@ public final class DeviceWorkbench extends AppearanceActivity {
             session.preview(link,start,comparison.side(source),this::persist);
             if (round!=null) { round.verified(i); storeRound(); }
             heard = i;
+            if(presetPreview)return "Temporary Main EQ verified on 5K.";
             return (i == 0 ? "A" : "B") + " verified on 5K" + ((round==null || !round.hidden()) && normalize ? Peq.fmt(" · %.1f dB trim", -comparison.attenuation[source]/10.0) : "") + ".";
         });
     }
     private void exitComparison() {
+        presetComparison=false;presetPreview=false;
         round=null; storeRound();
         comparing = false;
         heard = -1;
@@ -1546,7 +1566,9 @@ public final class DeviceWorkbench extends AppearanceActivity {
                     refresh();
                 }).show();
     }
-    private void endComparison() {
+    private void endComparison(){endComparison(null);}
+
+    private void endComparison(Runnable onRestored) {
         work("End and restore A/B", g -> {
             ensureWrite();
             closeComparisonLink();
@@ -1561,6 +1583,7 @@ public final class DeviceWorkbench extends AppearanceActivity {
                 session.verifyTransition(before,after,session.original);
                 if (PeqSession.selector(after,group) != session.originalSelector)
                     throw new IOException("The original preset selection needs verification.");
+                recent=after;
             }
             selected = session.originalSelector;
             session.confirmed = session.original.copy();
@@ -1571,14 +1594,16 @@ public final class DeviceWorkbench extends AppearanceActivity {
             fresh = true;
             heard = -1;
             comparing = false;
-            return "Listening comparison ended. Original preset restored and verified.";
-        });
+            presetComparison=false;presetPreview=false;
+            return "Starting EQ restored and verified.";
+        },onRestored);
     }
     @Override public void onBackPressed() {
         if (usbPage) { showUsb(false); return; }
         if (busy && !audio) return;
         if (audition) { note("End the comparison to restore your saved preset first."); return; }
         if (comparing) { exitComparison(); return; }
+        if (presetsOpen) { togglePresetPicker(); return; }
         super.onBackPressed();
     }
     private void chooseSave() {
@@ -1686,7 +1711,12 @@ public final class DeviceWorkbench extends AppearanceActivity {
 
     private void save(int target, boolean verifyOnly,String newName,Peq reviewed) {
         if(!fresh || busy || session==null)return;
-        final Peq wanted = verifyOnly ? session.confirmed.copy() : draft.copy();
+        save(target,verifyOnly,newName,reviewed,verifyOnly?session.confirmed:draft);
+    }
+
+    private void save(int target, boolean verifyOnly,String newName,Peq reviewed,Peq filters) {
+        if(!fresh || busy || session==null)return;
+        final Peq wanted=filters.copy();
         work("Save to preset slot", g -> {
             ensureWrite();
             try (GaiaProbe.Connection link = open(g)) {
@@ -1798,7 +1828,7 @@ public final class DeviceWorkbench extends AppearanceActivity {
     }
     private void draw() {
         if(eqMenu!=null)LabStyle.selectEqMenu(eqMenu,comparing ? LabStyle.BLIND : LabStyle.EQ);
-        int nextGroup=audio || comparing ? -1 : pairedPage ? 2 : group;
+        int nextGroup=audio || comparing || presetsOpen ? -1 : pairedPage ? 2 : group;
         if(nextGroup>=0 && nextGroup==drawnEditorGroup)scroll.preservePosition();
         drawnEditorGroup=nextGroup;
         body.removeAllViews();
@@ -1806,12 +1836,18 @@ public final class DeviceWorkbench extends AppearanceActivity {
         androidBar = null;
         bluetoothAudioStatus = null;
         batteryEtaStatus = null;
+        if (presetsOpen && !audio && !comparing && !routingPending()) {
+            eqStages.hide();
+            drawPresetPicker();
+            if(!feedback.isEmpty())CompanionPresetPicker.detail(body,feedback);
+            return;
+        }
         if (audio || comparing) {
             if(eqStages!=null)eqStages.hide();
             LinearLayout heading = new LinearLayout(this);
             heading.setGravity(Gravity.CENTER_VERTICAL);
             body.addView(heading);
-            TextView title = LabStyle.text(this, audio ? (usbPage ? "USB & microphone" : devicePage ? "Connection" : "Audio levels") : blind() ? "Blind A/B" : "Compare EQ",
+            TextView title = LabStyle.text(this, audio ? (usbPage ? "USB & microphone" : devicePage ? "Connection" : "Audio levels") : presetPreview?"Preset preview":blind() ? "Blind A/B" : "Compare EQ",
                     24, LabStyle.INK, true);
             if (Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
             heading.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
@@ -1831,8 +1867,8 @@ public final class DeviceWorkbench extends AppearanceActivity {
             body.addView(inlineStatus);
             if(verifiedInline && fresh && session!=null && draft.same(session.confirmed))inlineStatus.verified();
             else inlineStatus.message(fresh?"":"Draft on this phone");
-            hardwareSave=CompanionEditor.presetActions(body,presetsOpen,!busy && !routingPending(),
-                    ()->{presetsOpen=!presetsOpen;draw();},"Save to 5K",canStore,this::chooseSave,
+            hardwareSave=CompanionEditor.presetActions(body,false,!busy && !routingPending(),
+                    this::togglePresetPicker,"Save to 5K",canStore,this::chooseSave,
                     !busy && !routingPending() && draft.parametric(),this::saveOnPhone);
             boolean filesReady=!busy && !routingPending() && draft.parametric();
             CompanionEditor.files(body,filesReady && (session==null || session.saveTarget<0),filesReady,()->file(true),()->file(false));
@@ -1840,7 +1876,6 @@ public final class DeviceWorkbench extends AppearanceActivity {
 
         }
 
-        if(presetsOpen && !audio && !comparing && !routingPending())drawPresets();
         String shown = feedback;
         if (comparing && round != null && round.hidden() && feedback.startsWith("Paired Channel Match"))
             shown = "";
@@ -1929,39 +1964,142 @@ public final class DeviceWorkbench extends AppearanceActivity {
         tools.setOnClickListener(this::editorTools);
         addEditorBlock(tools);
     }
-    private void drawPresets(){
-        text(body,"Device presets · "+stageLabels()[group],16);
-        if(!fresh){text(body,"Connect your 5K to read stored presets.",14);drawPhonePresets();return;}
-        boolean ready=!busy && session!=null && session.pending==null && session.saveTarget<0;
-        int preferred=records.getInt(key()+".defaultSlot",-1);
-        if(preferred>=0 && preferred<names.length && names[preferred]!=null)
-            button(body,"Load default · "+activeTitle(22+preferred),()->choosePreset(22+preferred,slot(preferred)),ready && fresh);
-        int count=0;
-        for(int i=0;i<names.length;i++)if(names[i]!=null){
-            int slot=i;count++;
-            String label=slot(i)+(i==preferred?" · Default":"");
-            CompanionEditor.presetRow(body,label,ready && fresh,()->choosePreset(22+slot,slot(slot)),()->manageDeviceSlot(slot));
+    private void togglePresetPicker(){
+        if(busy || routingPending() || audition)return;
+        presetsOpen=!presetsOpen;
+        draw();scroll.top();
+    }
+
+    private void drawPresetPicker(){
+        String title=pairedPage?pairTitle():fileTitle;
+        CompanionPresetPicker.render(body,"5K",title,fresh?"Editor EQ · "+(pairedPage?"Main EQ + Channel Match":stageLabels()[group]):
+                "Editor draft · 5K disconnected",phonePresets,presetQuery,this::togglePresetPicker,phone->{
+                    phonePresets=phone;presetQuery="";draw();
+                },query->presetQuery=query,(list,query)->{
+                    if(phonePresets)drawPhonePresets(list,query);else drawDevicePresets(list,query);
+                });
+        if(pairedPage)CompanionEditor.files(body,!busy,!busy,pairFiles::pick,()->exportPair(stage(0),stage(1)));
+        else CompanionEditor.files(body,!busy,!busy && draft.parametric(),()->file(true),()->file(false));
+        button(body,"Save editor preset…",()->{
+            if(pairedPage){savePair();return;}
+            String[] places=fresh?new String[]{"On this phone","On 5K"}:new String[]{"On this phone"};
+            new AlertDialog.Builder(this).setTitle("Save preset").setItems(places,(dialog,index)->{
+                if(index==0)saveOnPhone();else chooseSave();
+            }).setNegativeButton("Cancel",null).show();
+        },!busy && draft.parametric());
+    }
+
+    private void drawDevicePresets(LinearLayout list,String query){
+        CompanionPresetPicker.detail(list,stageLabels()[group]);
+        if(!fresh){
+            CompanionPresetPicker.detail(list,"Connect your 5K to read stored presets.");
+            if(address!=null)button(list,"Refresh from 5K",this::refresh,!busy);
+            return;
         }
-        if(count==0)text(body,"No saved custom presets in this bank.",14);
-        android.widget.Switch toggle=new android.widget.Switch(this);toggle.setText("Factory presets");
-        toggle.setChecked(showFactory);body.addView(toggle);
-        LinearLayout list=new LinearLayout(this);list.setOrientation(LinearLayout.VERTICAL);body.addView(list);
+        boolean ready=!busy && session!=null && session.pending==null && session.saveTarget<0;
+        int preferred=records.getInt(key()+".defaultSlot",-1),count=0;
+        for(int i=0;i<names.length;i++)if(names[i]!=null && CompanionPresetPicker.matches(slot(i),query)){
+            int slot=i;count++;
+            CompanionPresetPicker.row(list,slot(slot),slot==preferred?"Default":"",ready,
+                    ()->choosePreset(22+slot,slot(slot)),()->manageDeviceSlot(slot));
+        }
+        if(count==0)CompanionPresetPicker.detail(list,query.trim().isEmpty()?"No saved custom presets in this bank.":"No matching saved presets.");
+        Switch toggle=new Switch(this);toggle.setText("Factory presets");
+        toggle.setChecked(showFactory);list.addView(toggle);
+        LinearLayout factory=new LinearLayout(this);factory.setOrientation(LinearLayout.VERTICAL);list.addView(factory);
         int limit=group==0?PresetDirectory.FACTORY_NAMES.length:1;
         for(int i=0;i<limit;i++){
             final int target=i;String title=PresetDirectory.FACTORY_NAMES[i];
-            button(list,title,()->choosePreset(target,title),ready);
+            if(CompanionPresetPicker.matches(title,query))button(factory,title,()->choosePreset(target,title),ready);
         }
-        list.setVisibility(showFactory?View.VISIBLE:View.GONE);
-        toggle.setOnCheckedChangeListener((v,on)->{showFactory=on;list.setVisibility(on?View.VISIBLE:View.GONE);});
-        drawPhonePresets();
+        factory.setVisibility(showFactory?View.VISIBLE:View.GONE);
+        toggle.setOnCheckedChangeListener((v,on)->{showFactory=on;factory.setVisibility(on?View.VISIBLE:View.GONE);});
     }
-    private void drawPhonePresets(){
-        String[] names=library.names();
-        text(body,"Phone presets",16);
-        if(names.length==0)text(body,"No paired presets saved on this phone.",14);
-        for(String name:names)CompanionEditor.presetRow(body,name+(name.equals(library.shelf().preferred())?" · Default":""),
-                !busy && !routingPending(),()->openPair(name),()->managePair(name,this::draw));
+
+    private void drawPhonePresets(LinearLayout list,String query){
+        int count=0;
+        for(String name:library.names())if(CompanionPresetPicker.matches(name,query)){
+            count++;
+            CompanionPresetPicker.row(list,name,name.equals(library.shelf().preferred())?"Default · Main EQ + Channel Match":"Main EQ + Channel Match",
+                    !busy && !routingPending(),()->choosePhonePreset(name),()->managePair(name,this::draw));
+        }
+        if(count==0)CompanionPresetPicker.detail(list,query.trim().isEmpty()?"No paired presets saved on this phone.":"No matching presets.");
+        if(CompanionPresetPicker.isPreview(this) && library.names().length==0){
+            button(list,"Add two demo presets",()->{
+                for(int i=0;i<2;i++){
+                    String title=CompanionPresetPicker.DEMO_NAMES[i];
+                    Peq main=Peq.flat(0).importText(CompanionPresetPicker.demoFilter(i));
+                    library.save(title,new PairedPresets.Stage[]{new PairedPresets.Stage(main,title,null),
+                            new PairedPresets.Stage(Peq.flat(1),"Flat Channel Match",null)},null);
+                }
+                presetQuery="";draw();
+            },!busy);
+        }
     }
+
+    private boolean presetAuditionReady(){
+        return group==0 && fresh && !busy && session!=null && session.originalSelector>=0 &&
+                session.originalSelector<42 && selected==session.originalSelector && session.pending==null &&
+                session.saveTarget<0 && session.original.parametric() && session.confirmed.same(session.original);
+    }
+
+    private void choosePhonePreset(String title){
+        PairedPresets.Stage[] saved=library.read(title);
+        if(saved==null)return;
+        String[] actions=presetAuditionReady()?new String[]{"Compare with current Main EQ","Preview without saving","Open in editor"}:
+                new String[]{"Open in editor"};
+        AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle(title)
+                .setItems(actions,(prompt,which)->{
+                    if(actions[which].equals("Open in editor")){openPair(title);return;}
+                    if(!presetAuditionReady())return;
+                    Peq candidate=mapFileChannels(saved[0].eq);
+                    if(candidate.same(session.original)){note("This Main EQ already matches the starting EQ.");return;}
+                    pair[0]=session.original.copy();pair[1]=candidate;
+                    pairNames[0]=activeTitle(session.originalSelector);pairNames[1]=title;
+                    presetComparison=true;presetPreview=which==1;comparing=true;
+                    newRound();
+                    scroll.top();
+                    if(presetPreview)listen(round.source(0)==1?0:1);
+                }).setNegativeButton("Cancel",null);
+        if(actions.length==1)dialog.setTitle(title+" · Open Main EQ with a connected 5K to compare");
+        dialog.show();
+    }
+
+    private void saveComparisonChoice(){
+        if(round==null || round.hidden() || group!=0 || !audition)return;
+        int winner=round.source(round.favorite);
+        Peq main=pair[winner].copy();
+        String title=pairNames[winner];
+        new AlertDialog.Builder(this).setTitle("Save your choice")
+            .setItems(new String[]{"On this phone","On 5K · Main EQ"},(dialog,index)->endComparison(()->{
+                if(index==1){saveAuditionToDevice(title,main);return;}
+                Peq match=mapFileChannels(PeqSession.block(recent,1));
+                nameDialog("Save on this phone",title,"Save",name->{
+                    Runnable save=()->{
+                        library.save(name,new PairedPresets.Stage[]{new PairedPresets.Stage(main,name,null),
+                                new PairedPresets.Stage(match,"Starting Channel Match",null)},null);
+                        phonePresets=true;presetQuery="";note("Preset saved on this phone.");
+                    };
+                    if(library.read(name)!=null)new AlertDialog.Builder(this).setTitle("Replace "+name+"?")
+                            .setNegativeButton("Cancel",null).setPositiveButton("Replace",(d,w)->save.run()).show();
+                    else save.run();
+                });
+            })).setNegativeButton("Cancel",null).show();
+    }
+
+    private void saveAuditionToDevice(String title,Peq main){
+        if(!presetAuditionReady())return;
+        int empty=-1;
+        for(int index=0;index<names.length;index++)if(names[index]==null){empty=index;break;}
+        if(empty<0){note("No free Main EQ slot on your 5K.");return;}
+        int target=22+empty;
+        nameDialog("Save to 5K · Slot "+(empty+1),title,"Save",name->{
+            Peq.require(name.getBytes(StandardCharsets.UTF_8).length<=32,"Use at most 32 UTF-8 bytes for a 5K name.");
+            if(!presetAuditionReady() || names[target-22]!=null){note("The destination changed. Refresh the 5K.");return;}
+            save(target,false,name,null,main);
+        });
+    }
+
     private void choosePreset(int target,String title){
         Runnable load=()->work("Load device preset",generation->{
             ensureWrite();

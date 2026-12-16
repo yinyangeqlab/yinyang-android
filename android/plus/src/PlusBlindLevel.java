@@ -8,6 +8,10 @@ import java.util.Map;
 
 /** Level matching on the physical program, after the editor's per-bank headroom and overflow routing. */
 final class PlusBlindLevel {
+    static final class Unavailable extends IOException {
+        Unavailable(String message){super(message);}
+    }
+
     private final Map<Integer,byte[]> input;
     private final int mainGroup;
     private final PlusPreset.Channel[] main, match;
@@ -30,7 +34,7 @@ final class PlusBlindLevel {
         int selector=PlusLibrary.base(group);
         if((input.get(selector)[0]&16)==0)return null;
         byte[] preset=input.get(selector+3);
-        if((preset[0]&1)==0)throw new IOException("Loudness match requires PEQ in every enabled EQ stage. Choose PEQs or turn off Loudness match.");
+        if((preset[0]&1)==0)throw new Unavailable("Loudness matching needs parametric EQ in each enabled stage.");
         return PlusLibrary.decode(group,preset);
     }
 
@@ -43,7 +47,8 @@ final class PlusBlindLevel {
 
     Map<Integer,byte[]> trimmed(int tenths)throws IOException{
         int mainCut=Math.min(tenths,available(main)), matchCut=tenths-mainCut;
-        if(tenths<0 || matchCut>available(match))throw new IOException("The enabled preamps cannot supply enough attenuation. Adjust the presets or turn off Loudness match.");
+        if(tenths<0 || matchCut>available(match))throw new Unavailable(main==null && match==null ?
+                "An EQ is bypassed, so its level can’t be matched." : "The enabled preamps can’t turn the level down enough to match.");
         Map<Integer,byte[]> out=new LinkedHashMap<>(input);
         apply(out,mainGroup,main,mainCut);
         apply(out,1,match,matchCut);

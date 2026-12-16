@@ -286,7 +286,7 @@ final class CompanionEditor {
         Context c=parent.getContext();
         LinearLayout actions=new LinearLayout(c);
         parent.addView(actions);
-        Button browse=CompanionActions.buttonForSize(c,open?"Close preset list":"Load preset",false,load);
+        Button browse=CompanionActions.buttonForSize(c,open?"Close presets":"Presets",false,load);
         browse.setMinHeight(dp(c,48));
         browse.setEnabled(canLoad);
         actions.addView(browse,part());

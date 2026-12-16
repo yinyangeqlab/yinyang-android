@@ -90,6 +90,8 @@ public final class PlusActivity extends AppearanceActivity {
     private PlusLibrary catalogue;
     private int pairFirst=-1;
     private boolean presetsOpen, showFactory, loadTogether, pairedPage;
+    private boolean phonePresets=true;
+    private String presetQuery="";
     private PairFiles pairFiles;
     private boolean requestCatalogue;
     private boolean loadingLinkedEq;
@@ -113,6 +115,8 @@ public final class PlusActivity extends AppearanceActivity {
         if(loadDraft(storage.getString("draft", ""),true))ensureReloadPoints();
         if (state != null) {
             presetsOpen=state.getBoolean("presetsOpen");
+            phonePresets=state.getBoolean("phonePresets",true);
+            presetQuery=state.getString("presetQuery","");
             page = state.getInt("page");
             if(page==1){page=0;presetsOpen=true;}
             currentBank = state.getInt("bank") == 0 ? 0 : 1;
@@ -185,6 +189,8 @@ public final class PlusActivity extends AppearanceActivity {
         state.putBoolean("pairedPage",pairedPage);
         state.putInt("page", page);
         state.putBoolean("presetsOpen",presetsOpen);
+        state.putBoolean("phonePresets",phonePresets);
+        state.putString("presetQuery",presetQuery);
         state.putInt("bank", currentBank);
         state.putString("export", awaitingExport);
     }
@@ -312,6 +318,7 @@ public final class PlusActivity extends AppearanceActivity {
         if(channelSwapBusy){toast("Wait for the channel swap to finish.");return;}
         if(dest==LabStyle.BLIND){if(page!=BLIND_PAGE){page=BLIND_PAGE;render(false);}return;}
         if(blind.active() || blindBusy){toast("End and restore the comparison before opening another screen.");return;}
+        if(page==BLIND_PAGE)blind.abandonPresetSetup();
         if(dest==WEBSITE){openTab(new Intent(this,TuningActivity.class).putExtra("plus",true),LAB_RESULT);return;}
         if(dest==LAB || dest==TUNING) {
             Intent open=new Intent(this,PlusLab.class).putExtra("autoEq",dest==TUNING);
@@ -333,7 +340,8 @@ public final class PlusActivity extends AppearanceActivity {
             prompt.setNeutralButton("Leave for later",(d,w)->moveTaskToBack(true)).show();
             return;
         }
-        if(page==BLIND_PAGE){navigate(EQ);return;}
+        if(page==BLIND_PAGE){blind.abandonPresetSetup();navigate(EQ);return;}
+        if(page==0 && presetsOpen){togglePresetPicker();return;}
         if(page==4){navigate(HEADPHONES);return;}
         super.onBackPressed();
     }
@@ -557,12 +565,9 @@ public final class PlusActivity extends AppearanceActivity {
         CompanionEditor.presetName(body,presetTitle(PlusLibrary.PAIR),ready,()->renameDraft(PlusLibrary.PAIR));
         drawPower(body,ready);
         renderHeldDraft(body,ready);
-        CompanionEditor.presetActions(body,presetsOpen,ready,()->{
-            presetsOpen=!presetsOpen; render(true);
-        },"Save pair to 5K Plus",layered && ready && writable(),()->saveDevicePreset(PlusLibrary.PAIR),
+        CompanionEditor.presetActions(body,false,ready,this::togglePresetPicker,"Save pair to 5K Plus",layered && ready && writable(),()->saveDevicePreset(PlusLibrary.PAIR),
                 layered && ready,()->saveNamed(PlusLibrary.PAIR));
         CompanionEditor.files(body,ready,ready,pairFiles::pick,this::exportPair);
-        if (presetsOpen) renderPresets(body);
         if(!layered) add(body,text("30-band Main only is active. This graph shows the saved layered drafts.",14,MUTED,false),6);
         CompanionEditor.graph(body,ResponseTraces.Stage.PAIR,graphInputs,PlusPreset.response(mainFor(PlusPreset.Mode.LAYERED),48000),
                 PlusPreset.response(draft[1],48000),PlusPreset.response(draft[2],48000));
@@ -672,7 +677,8 @@ public final class PlusActivity extends AppearanceActivity {
                     connection.status!=null && !writable()?"Live EQ supports Plus firmware 1.0.3 and 1.0.4.":initialEqMessage,15,INK,false),8);
             if(writable() && !loadingLinkedEq)add(body,button("Read active EQ",false,()->{firstLinkedEq();render(true);}),8);
             add(body,button("Import paired EQ",false,pairFiles::pick),8);
-            if (storage.getAll().keySet().stream().anyMatch(key->key.startsWith("preset:"))) renderPresets(body);
+            if(presetsOpen)renderPresetPicker(body);
+            else add(body,button("Presets",false,this::togglePresetPicker),8);
             return;
         }
         boolean layered = mode == PlusPreset.Mode.LAYERED;
@@ -682,6 +688,11 @@ public final class PlusActivity extends AppearanceActivity {
         int limit = !layered ? 30 : bank == 0
                 ? PlusPreset.sharedCapacity(draft[1], draft[2]) : PlusPreset.matchCapacity(draft[0]);
         int saveGroup=layered?bank:2;
+        if (presetsOpen) {
+            eqStages.hide();
+            renderPresetPicker(body);
+            return;
+        }
         stageTabs();
         if (pairedPage) { renderPair(body); return; }
         boolean ready=!libraryBusy && !blind.active() && !blindBusy && !swapPending() && !channelSwapBusy;
@@ -700,10 +711,9 @@ public final class PlusActivity extends AppearanceActivity {
             modeButton.setEnabled(!libraryBusy && !applying && !blindBusy);
             body.addView(modeButton,-1,-2);
         }
-        CompanionEditor.presetActions(body,presetsOpen,true,()->{presetsOpen=!presetsOpen;render(true);},
+        CompanionEditor.presetActions(body,false,ready,this::togglePresetPicker,
                 "Save to 5K Plus",writable(),()->nameDevicePreset(saveGroup),true,()->saveNamed(saveGroup));
         eqFiles(body,bank);
-        if(presetsOpen)renderPresets(body);
         responsePlot=CompanionEditor.graph(body,bank==0?ResponseTraces.Stage.MAIN:ResponseTraces.Stage.MATCH,graphInputs,
                 bank==0?PlusPreset.response(draft[0],48000):null,responseChannels(bank));
 
@@ -798,51 +808,130 @@ public final class PlusActivity extends AppearanceActivity {
                     PlusPreset.file(match?new PlusPreset.Channel[]{draft[1],draft[2]}:new PlusPreset.Channel[]{draft[0]},match?20:30));
             }).setNegativeButton("Cancel",null).show();
     }
-    private void renderPresets(LinearLayout body) {
-        LinearLayout device=column();body.addView(device);
+    private void togglePresetPicker(){
+        if (libraryBusy || applying || blindBusy || blind.active()) return;
+        presetsOpen=!presetsOpen;
+        if(!presetsOpen){pairFirst=-1;loadTogether=false;}
+        render(false);
+    }
+
+    private void renderPresetPicker(LinearLayout body){
         int stage=mode==PlusPreset.Mode.SHARED?2:pairedPage?0:currentBank;
-        int g=loadTogether && pairFirst!=-1?1:stage;
-        add(device,text("Device presets · "+PlusLibrary.GROUPS[g],16,INK,true),4);
-        if(catalogue==null && writable() && !applying && !requestCatalogue && !libraryBusy){
-            requestCatalogue=true;device.post(()->{if(page!=0 || !presetsOpen || !writable()){requestCatalogue=false;return;}loadCatalogue();});
-        }
-        if(catalogue!=null){
-            if(stage==0){
-                CheckBox together=new CheckBox(this);together.setText("Load USR with a channel match");together.setChecked(loadTogether);
-                together.setOnCheckedChangeListener((v,on)->{loadTogether=on;pairFirst=-1;render(true);});device.addView(together);
-            }
-            if(loadTogether && pairFirst!=-1)add(device,text("Choose a channel match for "+catalogue.title(0,pairFirst),14,INK,true),2);
-            int preferred=storage.getInt("defaultSlot:"+g,-1);
-            if(preferred>=0 && preferred<20 && catalogue.names[g][preferred]!=null)
-                add(device,button("Load default · "+catalogue.title(g,preferred),false,()->openListed(g,preferred)),4);
-            int count=0;for(int i=0;i<20;i++)if(catalogue.names[g][i]!=null){int slot=i;count++;
-                String title=Peq.fmt("%02d   %s",i+1,catalogue.names[g][i]);
-                if(i==preferred)title+=" · Default";
-                CompanionEditor.presetRow(device,title,!libraryBusy && !applying,()->openListed(g,slot),()->manageDeviceSlot(g,slot));
-            }
-            if(count==0)add(device,text("No saved custom presets in this bank.",14,MUTED,false),4);
-            Switch factoryToggle=new Switch(this);factoryToggle.setText("Factory presets");factoryToggle.setChecked(showFactory);
-            device.addView(factoryToggle);
-            LinearLayout factoryList=column();device.addView(factoryList);
-            String[] factory=g==1?new String[]{"Flat"}:PlusLibrary.FACTORY;
-            for(int i=0;i<factory.length;i++){int slot=PlusLibrary.factory(i);add(factoryList,button(factory[i],false,()->openListed(g,slot)),1);}
-            factoryList.setVisibility(showFactory?View.VISIBLE:View.GONE);
-            factoryToggle.setOnCheckedChangeListener((v,on)->{showFactory=on;factoryList.setVisibility(on?View.VISIBLE:View.GONE);});
-        }else add(device,text(writable()?"Read the device to list stored presets.":connection.status==null?"Connect your 5K Plus to read stored presets.":"Device preset slots support firmware 1.0.3 and 1.0.4. Save a phone preset to keep this EQ.",14,MUTED,false),5);
-        if(writable())add(device,button("Refresh presets",false,this::loadCatalogue),4);
-        add(body,text("Phone presets",16,INK,true),8);
+        CompanionPresetPicker.render(body,"5K Plus",presetTitle(pairedPage?PlusLibrary.PAIR:stage),
+                connection.status==null?"Editor draft · 5K Plus disconnected":"Editor EQ · "+PlusLibrary.GROUPS[stage],
+                phonePresets,presetQuery,this::togglePresetPicker,phone->{
+                    phonePresets=phone;presetQuery="";pairFirst=-1;render(true);
+                },query->presetQuery=query,(list,query)->{
+                    if(phonePresets)renderPhonePresets(list,query);
+                    else renderDevicePresets(list,stage,query);
+                });
+        boolean ready=!libraryBusy && !applying && !blindBusy;
+        int group=pairedPage?PlusLibrary.PAIR:stage;
+        CompanionEditor.files(body,ready,ready,pairedPage?pairFiles::pick:()->pick(stage==1?IMPORT_MATCH:IMPORT_SHARED),
+                pairedPage?this::exportPair:()->chooseExport(stage==1?1:0));
+        add(body,button("Save editor preset…",false,()->choosePresetDestination(group)),8);
+    }
+
+    private void renderPhonePresets(LinearLayout list,String query){
         PresetShelf shelf=new PresetShelf(storage,"preset:");
-        java.util.List<String> names=shelf.names();
-        if(names.isEmpty())add(body,text("No presets saved on this phone.",14,MUTED,false),4);
-        String preferred=shelf.preferred();
-        if(names.contains(preferred))
-            add(body,button("Load default · "+preferred,false,()->openPhonePreset(preferred)),4);
-        for(String saved:names)CompanionEditor.presetRow(body,saved+(saved.equals(preferred)?" · Default":""),
-            !libraryBusy && !applying,()->openPhonePreset(saved),()->shelf.manage(this,saved,()->render(true),title->{
-                if(!saved.equals(name))return;
-                name=title;
-                storage.edit().putString("draft",draftJson()).apply();
-            }));
+        boolean ready=!libraryBusy && !applying && !blindBusy;
+        int count=0;
+        for(String saved:shelf.names())if(CompanionPresetPicker.matches(saved,query)){
+            count++;
+            CompanionPresetPicker.row(list,saved,saved.equals(shelf.preferred())?"Default":"",ready,
+                    ()->choosePhonePreset(saved),()->shelf.manage(this,saved,()->render(true),title->{
+                        if(!saved.equals(name))return;
+                        name=title;
+                        storage.edit().putString("draft",draftJson()).apply();
+                    }));
+        }
+        if(count==0)CompanionPresetPicker.detail(list,query.trim().isEmpty()?"No presets saved on this phone.":"No matching presets.");
+        if(CompanionPresetPicker.isPreview(this) && shelf.names().isEmpty()){
+            add(list,button("Add two demo presets",false,()->{
+                try{
+                    SharedPreferences.Editor edit=storage.edit();
+                    for(int i=0;i<2;i++){
+                        String title=CompanionPresetPicker.DEMO_NAMES[i];
+                        String flat=PlusPreset.file(new PlusPreset.Channel[]{PlusPreset.Channel.flat(),PlusPreset.Channel.flat()},20);
+                        JSONObject preset=new JSONObject().put("name",title).put("mode",PlusPreset.Mode.LAYERED.name())
+                                .put("shared",CompanionPresetPicker.demoFilter(i)).put("match",flat)
+                                .put("phoneTitleStage",PlusLibrary.PAIR);
+                        edit.putString("preset:"+title,preset.toString());
+                    }
+                    edit.apply();presetQuery="";render(true);
+                }catch(JSONException error){showError(error.getMessage());}
+            }),8);
+        }
+    }
+
+    private void choosePhonePreset(String saved){
+        String data=storage.getString("preset:"+saved,null);
+        if(data==null || libraryBusy || applying || blind.active() || blindBusy)return;
+        String[] actions=writable()?new String[]{"Compare with current EQ","Preview without saving","Open in editor"}
+                :new String[]{"Open in editor"};
+        new AlertDialog.Builder(this).setTitle(saved).setItems(actions,(dialog,which)->{
+            if(actions[which].equals("Open in editor")){openPhonePreset(saved);return;}
+            boolean preview=which==1;
+            try{
+                blind.fromPreset(saved,data,preview);
+                page=BLIND_PAGE;render(false);
+                if(preview)blind.startPresetPreview();
+            }catch(IOException error){showError(error.getMessage());}
+        }).setNegativeButton("Cancel",null).show();
+    }
+
+    private void renderDevicePresets(LinearLayout list,int stage,String query) {
+        int group=loadTogether && pairFirst!=-1?1:stage;
+        CompanionPresetPicker.detail(list,loadTogether && pairFirst!=-1 && catalogue!=null?
+                "Choose a channel match for "+catalogue.title(0,pairFirst):PlusLibrary.GROUPS[group]);
+        if(catalogue==null){
+            if(writable() && !applying && !requestCatalogue && !libraryBusy){
+                requestCatalogue=true;
+                list.post(()->{
+                    if(page!=0 || !presetsOpen || phonePresets || !writable()){requestCatalogue=false;return;}
+                    loadCatalogue();
+                });
+            }
+            CompanionPresetPicker.detail(list,writable()?"Reading device presets…":"Connect a supported 5K Plus to read stored presets.");
+            if(writable()){
+                Button refresh=button("Refresh presets",false,this::loadCatalogue);
+                refresh.setEnabled(!libraryBusy);
+                add(list,refresh,4);
+            }
+            return;
+        }
+        if(stage==0){
+            CheckBox together=new CheckBox(this);together.setText("Load Main EQ with a channel match");
+            together.setChecked(loadTogether);
+            together.setOnCheckedChangeListener((v,on)->{loadTogether=on;pairFirst=-1;render(true);});
+            list.addView(together);
+        }
+        int preferred=storage.getInt("defaultSlot:"+group,-1);
+        int count=0;
+        for(int i=0;i<20;i++)if(catalogue.names[group][i]!=null && CompanionPresetPicker.matches(catalogue.names[group][i],query)){
+            int slot=i;count++;
+            String detail="Slot "+(slot+1)+(slot==preferred?" · Default":"");
+            CompanionPresetPicker.row(list,catalogue.names[group][slot],detail,!libraryBusy && !applying,
+                    ()->openListed(group,slot),()->manageDeviceSlot(group,slot));
+        }
+        if(count==0)CompanionPresetPicker.detail(list,query.trim().isEmpty()?"No saved custom presets in this bank.":"No matching saved presets.");
+        Switch factoryToggle=new Switch(this);factoryToggle.setText("Factory presets");
+        factoryToggle.setChecked(showFactory);list.addView(factoryToggle);
+        LinearLayout factoryList=column();list.addView(factoryList);
+        String[] factory=group==1?new String[]{"Flat"}:PlusLibrary.FACTORY;
+        for(int i=0;i<factory.length;i++)if(CompanionPresetPicker.matches(factory[i],query)){
+            int slot=PlusLibrary.factory(i);add(factoryList,button(factory[i],false,()->openListed(group,slot)),1);
+        }
+        factoryList.setVisibility(showFactory?View.VISIBLE:View.GONE);
+        factoryToggle.setOnCheckedChangeListener((v,on)->{showFactory=on;factoryList.setVisibility(on?View.VISIBLE:View.GONE);});
+        if(writable())add(list,button("Refresh presets",false,this::loadCatalogue),4);
+    }
+
+    private void choosePresetDestination(int group) {
+        String[] places=writable()?new String[]{"On 5K Plus","On this phone"}:new String[]{"On this phone"};
+        new AlertDialog.Builder(this).setTitle("Save preset").setItems(places,(dialog,index)->{
+            if(places[index].equals("On 5K Plus"))nameDevicePreset(group);else saveNamed(group);
+        }).setNegativeButton("Cancel",null).show();
     }
 
     private void openPhonePreset(String saved){
@@ -1088,7 +1177,7 @@ public final class PlusActivity extends AppearanceActivity {
     }
 
     private void nameDevicePreset(int stage) {
-        if(stage==2){saveDevicePreset(2);return;}
+        if(stage==2 || stage==PlusLibrary.PAIR){saveDevicePreset(stage);return;}
         new AlertDialog.Builder(this).setTitle("Save to 5K Plus")
             .setItems(new String[]{PlusLibrary.GROUPS[stage],"Main EQ and Channel Match together"},(d,i)->saveDevicePreset(i==1?PlusLibrary.PAIR:stage))
             .setNegativeButton("Cancel",null).show();
@@ -1591,6 +1680,65 @@ public final class PlusActivity extends AppearanceActivity {
         });
     }
 
+    void returnToPresets(){
+        page=0;presetsOpen=true;render(false);
+    }
+
+    void saveAudition(String payload,boolean device){
+        returnToPresets();
+        try{
+            JSONObject value=new JSONObject(payload);
+            boolean layered=PlusPreset.Mode.valueOf(value.getString("mode"))==PlusPreset.Mode.LAYERED;
+            PlusPreset.Channel main=PlusPreset.parse(value.getString("shared"),false,30)[0];
+            PlusPreset.Channel[] ears=layered?PlusPreset.parse(value.getString("match"),true,20):
+                    new PlusPreset.Channel[]{PlusPreset.Channel.flat(),PlusPreset.Channel.flat()};
+            value.put("match",PlusPreset.file(ears,20));
+            String proposed=value.getString("name");
+            PresetShelf.askName(this,device?"Save to 5K Plus · Free slot":"Save on this phone",proposed,"Save",device?32:48,title->{
+                if(device){
+                    if(!writable()){toast("Reconnect your 5K Plus before saving.");return false;}
+                    if(title.getBytes(StandardCharsets.UTF_8).length>32){toast("Use at most 32 UTF-8 bytes.");return false;}
+                    final int group=layered?PlusLibrary.PAIR:2;
+                    PlusPreset.Banks routed=PlusPreset.playbackBanks(layered?PlusPreset.Mode.LAYERED:PlusPreset.Mode.SHARED,main,ears[0],ears[1]);
+                    PlusPreset.Channel[][] banks=new PlusPreset.Channel[3][];
+                    if(layered){banks[0]=new PlusPreset.Channel[]{routed.user};banks[1]=routed.match;}
+                    else banks[2]=new PlusPreset.Channel[]{routed.user};
+                    libraryTask("Saving preset…",(link,packet)->{
+                        int slot=PlusLibrary.create(link,packet,group,title,banks);
+                        return ()->{
+                            catalogue=null;requestCatalogue=false;
+                            switchMode(layered?PlusPreset.Mode.LAYERED:PlusPreset.Mode.SHARED);
+                            draft=new PlusPreset.Channel[]{main,ears[0],ears[1]};
+                            currentBank=0;
+                            name=title;
+                            for(int bank:PlusLibrary.groups(group))stageNames[bank]=title;
+                            rememberStages(PlusLibrary.groups(group));
+                            String serialized=draftJson();
+                            SharedPreferences.Editor saved=storage.edit().putString("draft",serialized);
+                            if(layered)saved.putString(PlusLibrary.pairKey(banks),serialized);
+                            saved.apply();
+                            toast("Preset verified in slot "+(slot+1)+".");
+                        };
+                    });
+                }else{
+                    Runnable save=()->{
+                        try{
+                            value.put("name",title).put("phoneTitleStage",layered?PlusLibrary.PAIR:2);
+                            storage.edit().putString("preset:"+title,value.toString()).apply();
+                            phonePresets=true;presetQuery="";render(true);
+                            toast("Preset saved on this phone.");
+                        }catch(JSONException error){showError(error.getMessage());}
+                    };
+                    if(storage.contains("preset:"+title))
+                        new AlertDialog.Builder(this).setTitle("Replace "+title+"?").setNegativeButton("Cancel",null)
+                                .setPositiveButton("Replace",(dialog,which)->save.run()).show();
+                    else save.run();
+                }
+                return true;
+            });
+        }catch(JSONException | IllegalArgumentException error){showError(error.getMessage());}
+    }
+
     void refreshBlind(){if(page==BLIND_PAGE && !isDestroyed())render(true);}
     String blindDraft(){return draftJson();}
     void blindFile(int slot){pick(PlusBlindPanel.FIRST_FILE+slot);}
@@ -1598,7 +1746,8 @@ public final class PlusActivity extends AppearanceActivity {
     void blindReconnect(){if(connection.status==null)retryDiscovery();else blindMessage("Live comparison supports Plus firmware 1.0.3 and 1.0.4.");}
     interface BlindJob{String run(PlusApply device,String identity)throws IOException;}
     void blindJob(BlindJob job){blindJob(job,null);}
-    void blindJob(BlindJob job,Runnable onSuccess){
+    void blindJob(BlindJob job,Runnable onSuccess){blindJob(job,onSuccess,null);}
+    void blindJob(BlindJob job,Runnable onSuccess,java.util.function.Consumer<Exception> onFailure){
         if(swapPending() || channelSwapBusy){blindMessage("Finish the channel swap in Audio first.");return;}
         if(!writable()){blindMessage("Connect your linked Plus with firmware 1.0.3 or 1.0.4.");return;}
         if(blindBusy || libraryBusy || applying || loadingLinkedEq || (!blind.active() && storage.contains("pendingRevision"))){
@@ -1608,17 +1757,24 @@ public final class PlusActivity extends AppearanceActivity {
         int epoch=sessionEpoch;
         blindBusy=true;blind.notice="Checking the working EQ…";refreshBlind();
         if(!connection.enqueue((link,state)->{
-            String result;boolean success=false;
+            String result;
+            Exception failure=null;
             try{
                 DeviceProfile actual=DeviceProfile.plus(PlusDebugCheck.identity(link));
                 binding().require(this,actual);
-                result=job.run(new PlusApply(link,state),actual.key);success=true;
-            }catch(IOException | IllegalArgumentException e){result=e.getMessage()==null?"Comparison interrupted. Reconnect the same Plus.":e.getMessage();}
-            final String status=result;final boolean verified=success;
+                result=job.run(new PlusApply(link,state),actual.key);
+            }catch(IOException | IllegalArgumentException error){
+                failure=error;
+                result=error.getMessage()==null?"Comparison interrupted. Reconnect the same Plus.":error.getMessage();
+            }
+            final String status=result;
+            final Exception problem=failure;
             runOnUiThread(()->{
                 if(isDestroyed() || epoch!=sessionEpoch)return;
-                blindBusy=false;blindMessage(status);
-                if(verified && onSuccess!=null){toast(status);onSuccess.run();}
+                blindBusy=false;
+                if(problem!=null && onFailure!=null)onFailure.accept(problem);
+                blindMessage(status);
+                if(problem==null && onSuccess!=null){toast(status);onSuccess.run();}
             });
         })){blindBusy=false;blindMessage("Reconnect the linked Plus to continue.");}
     }

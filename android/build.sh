@@ -25,8 +25,17 @@ mkdir "$scratch/classes" "$scratch/dex"
 mkdir "$scratch/gen"
 "$tools/aapt2" compile --dir "$root/brand" -o "$scratch/brand.zip"
 node "$root/sync/build.mjs" "$scratch/assets"
-"$tools/aapt2" link "$scratch/brand.zip" -A "$scratch/assets" -I "$platform" --manifest "$root/AndroidManifest.xml" \
-    --java "$scratch/gen" --rename-manifest-package "${APK_PACKAGE:-com.yinyangeq.companion.preview}" --debug-mode --version-code 90 --version-name 0.18.5 -o "$scratch/base.apk"
+manifest="$root/AndroidManifest.xml"
+if [[ "${APK_PRESET_PREVIEW:-0}" == 1 ]]; then
+    if [[ "${APK_PACKAGE:-}" != com.yinyangeq.companion.presetpreview ]]; then
+        printf 'The preset preview requires its dedicated application ID.\n' >&2
+        exit 1
+    fi
+    manifest="$scratch/AndroidManifest.xml"
+    sed 's/android:label="YYEQ 5K"/android:label="YYEQ 5K Preset Preview"/' "$root/AndroidManifest.xml" > "$manifest"
+fi
+"$tools/aapt2" link "$scratch/brand.zip" -A "$scratch/assets" -I "$platform" --manifest "$manifest" \
+    --java "$scratch/gen" --rename-manifest-package "${APK_PACKAGE:-com.yinyangeq.companion.preview}" --debug-mode --version-code 91 --version-name 0.18.6 -o "$scratch/base.apk"
 javac --release 8 -Xlint:-options -classpath "$platform" -d "$scratch/classes" "$root"/src/*.java "$root"/plus/src/*.java "$scratch/gen/com/yinyangeq/qudelixprobe/R.java"
 jar --create --file "$scratch/probe.jar" -C "$scratch/classes" .
 "$tools/d8" --lib "$platform" --min-api 26 --output "$scratch/dex" "$scratch/probe.jar"

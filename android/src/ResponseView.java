@@ -64,7 +64,7 @@ final class ResponseView extends View {
         paint.setStrokeJoin(Paint.Join.ROUND);
         for (int n = 0; n < curves.length; n++) {
             int c = curves.length == 1 ? 0 : (n == 0 ? 1 - channel : channel);
-            paint.setColor(c == 0 ? LabStyle.BLUE : LabStyle.CORAL);
+            paint.setColor(CompanionPresetPicker.comparisonColor(getContext(),c));
             paint.setAlpha(c == channel ? 255 : 160);
             paint.setStrokeWidth(c == channel ? 2.6f : 1.4f);
             Path p = new Path();

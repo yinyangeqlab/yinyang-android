@@ -68,6 +68,10 @@ final class PlusBlindRound {
         if (!identity.equals(actual)) throw new IOException("Reconnect the same 5K Plus to continue this round.");
     }
 
+    int playing() { return current==0?-1:round.source(0)==current-1?0:1; }
+
+    Map<Integer,byte[]> startingEq() { return states.get(0); }
+
     boolean interrupted() { return restoring || pending!=-1; }
 
     void hear(int letter, PlusApply device, String actual, Journal journal) throws IOException {
