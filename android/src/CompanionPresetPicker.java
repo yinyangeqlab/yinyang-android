@@ -20,7 +20,7 @@ final class CompanionPresetPicker {
     static final String[] DEMO_NAMES={"Demo · Warm","Demo · Clear"};
 
     static boolean isPreview(Context context){
-        return "com.yinyangeq.companion.presetpreview".equals(context.getPackageName());
+        return "enabled".equals(CompanionAccountSync.setting(context,"PRESET_DEMO",""));
     }
 
     static String demoFilter(int index){

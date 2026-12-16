@@ -7,7 +7,7 @@ val licenseAssets = tasks.register<Sync>("bundlePhoneEqLicenses") {
 }
 val reportClient = tasks.register<Sync>("bundleReportClient") {
     // Shared with YYEQ5K: bug reports, the website target catalog, fitter updates and file exports.
-    from(listOf("ReportClient", "TargetCatalog", "OfflineFitter", "FitExports").map {
+    from(listOf("ReportClient", "TargetCatalog", "OfflineFitter", "FitExports", "LibraryGrant", "AccountLibraryClient").map {
         rootProject.file("../android/src/$it.java")
     })
     into(layout.buildDirectory.dir("generated/report-client/com/yinyangeq/qudelixprobe"))
@@ -35,11 +35,24 @@ android {
         applicationId = "com.yinyangeq.android.playback"
         minSdk = 33
         targetSdk = 36
-        versionCode = 24
-        versionName = "0.4.6"
+        versionCode = 25
+        versionName = "0.4.7"
+        buildConfigField("String", "ACCOUNT_SITE", "\"https://yinyangeq.com\"")
+        buildConfigField("String", "COMPANION_PREVIEW_PACKAGES", "\"\"")
     }
     buildTypes.getByName("debug") {
+        buildConfigField("String", "COMPANION_PREVIEW_PACKAGES",
+            "\"com.yinyangeq.companion.preview,com.yinyangeq.companion.gainpreview\"")
         if (providers.gradleProperty("phoneEqPreview").isPresent) applicationIdSuffix = ".gainpreview"
+    }
+    if (providers.gradleProperty("accountEqPreview").isPresent) {
+        val debug = buildTypes.getByName("debug")
+        buildTypes.create("accountPreview") {
+            initWith(debug)
+            applicationIdSuffix = ".accountpreview"
+            buildConfigField("String", "COMPANION_PREVIEW_PACKAGES", "\"com.yinyangeq.companion.accountpreview\"")
+            buildConfigField("String", "ACCOUNT_SITE", "\"http://127.0.0.1:8795\"")
+        }
     }
     buildFeatures {
         aidl = true
@@ -54,4 +67,12 @@ dependencies {
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20190722")
+}
+
+
+// The loopback integration suite is opt-in. All ordinary unit tests run offline.
+tasks.withType<Test>().configureEach {
+    systemProperty("accountFixture", providers.gradleProperty("accountFixture").orElse("false").get())
+    systemProperty("accountFixturePort", providers.gradleProperty("accountFixturePort").orElse("8795").get())
 }

@@ -223,6 +223,11 @@ public final class DevicePicker extends AppearanceActivity {
         label(body,"Fit a headphone measurement to a target.",15,false);
         action(body,"Generate EQ",current==null,()->startActivity(new Intent(this,LabActivity.class)
                 .putExtra(STANDALONE,true).putExtra("autoEq",true)));
+        action(body,"Saved library",false,()->{
+            Intent library=new Intent(this,LabActivity.class).putExtra(STANDALONE,true);
+            DeviceBinding selected=DeviceBinding.current(this);
+            startActivity(selected==null?library:selected.tag(library));
+        });
     }
 
     private void showSettings(View anchor){

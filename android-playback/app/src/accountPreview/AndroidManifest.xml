@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <application android:label="YYEQ PhoneEQ Account Preview"
+        android:networkSecurityConfig="@xml/account_preview_network"
+        tools:replace="android:label" />
+</manifest>

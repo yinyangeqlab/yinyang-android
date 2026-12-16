@@ -18,7 +18,7 @@
         <package android:name="com.yinyangeq.android.playback" />
         <intent><action android:name="android.settings.BLUETOOTH_SETTINGS"/></intent>
     </queries>
-    <application android:label="YYEQ 5K" android:icon="@mipmap/launcher" android:allowBackup="false"
+    <application android:name="com.yinyangeq.qudelixprobe.CompanionAccountSync" android:label="YYEQ 5K" android:icon="@mipmap/launcher" android:allowBackup="false"
         android:usesCleartextTraffic="false" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
         <activity android:name=".TuningActivity" android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" android:exported="false" android:windowSoftInputMode="adjustResize"/>
         <activity android:name=".LabActivity" android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" android:exported="false" android:windowSoftInputMode="adjustResize"/>

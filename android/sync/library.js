@@ -33,7 +33,7 @@ function received(data){
 function signedOut(){resetSyncedRanks();clearAccountSelection();syncView='library';libraryType='eq';backupName='';backupKind='';historyRows=[];historyNext=null;stopJob();library={eqs:[],measurements:[]};linked=false;linkCode='';ended='';clearTimeout(approvalTimer);draw();}
 function pairing(code,issued){
  clearTimeout(approvalTimer);ended='';linkCode=code;linkIssued=issued;draw();
- approvalTimer=setTimeout(()=>{if(!linked && linkCode===code)requestEnded('expired');},Math.max(0,issued+600000-Date.now()));
+ approvalTimer=setTimeout(()=>{if(!linked && linkCode===code)Phone.expireRequest();},Math.max(0,issued+600000-Date.now()));
 }
 function requestEnded(reason){
  signedOut();ended=reason;draw();
@@ -91,7 +91,7 @@ function draw(){
      btn('Get new code',()=>Phone.link(),more);
      btn('Wrong code or cancel',()=>Phone.cancelRequest(),section);
    }else{
-     const messages={cancel:['Request cancelled','To try again, get a new code and open it in your browser.'],
+     const messages={cancel:['Request cancelled','Do not approve the old code. Get a new code to link your account.'],
        expired:['Code expired','Get a new code to start again.']};
      const copy=messages[ended]||['Link your library','Read your saved audio settings and choose presets or measurements to send to My Collection. Your link lasts until you disconnect or revoke it.'];
      el('h2',copy[0],section);el('p',copy[1],section);
@@ -125,7 +125,15 @@ function draw(){
  if(!count){el('p','No saved '+title.toLowerCase()+' in this library.');return;}
  const ears=m=>m.channelMatchPreset.channels.map(c=>({filters:c.filters,preamp:c.preampDb}));
  if(libraryType==='eq')for(const e of library.eqs){
-   const a=el('article');el('strong',e.name,a);el('small',e.filters.length+' filters',a);
+   const a=el('article');el('strong',e.name,a);el('small',e.filters.length+' filters'+(e.phoneChange?' · '+e.phoneChange:''),a);
+   if(e.phoneEq?.matchOmitted)el('small','Channel match unavailable for PhoneEQ.',a);
+   if(e.phoneEq){
+     const open=btn('Open in PhoneEQ',()=>Phone.openPhoneEq(e.name,e.phoneEq.text),a);
+     open.className='open-phone-eq';
+     open.setAttribute('aria-label','Open '+e.name+' in PhoneEQ');
+     open.disabled=!e.phoneEq.text;
+     if(open.disabled)el('small','This EQ is unavailable in PhoneEQ.',a);
+   }
    draftButton('Load EQ',()=>use(e.name,e,null),a);
    if(e.channelMatch?.channelMatchPreset)draftButton('Load EQ and channel match',()=>use(e.name,e,ears(e.channelMatch)),a);
  }

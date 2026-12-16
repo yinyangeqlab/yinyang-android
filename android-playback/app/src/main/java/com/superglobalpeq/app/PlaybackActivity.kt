@@ -69,8 +69,15 @@ class PlaybackActivity : Activity() {
     }
     private lateinit var appearance: PhoneAppearance
     private lateinit var library: PresetLibrary
+    private val account by lazy { AccountEqs.get(this) }
+    private lateinit var accountButton: Button
+    private var accountDialog: AlertDialog? = null
+    private var accountContent: LinearLayout? = null
+    private val accountObserver: () -> Unit = { drawAccountEqs() }
+    private val expireAccountCode = Runnable { if (!account.busy) account.check(force = true) }
     private lateinit var home: ScrollView
     private lateinit var libraryPanel: FrameLayout
+    private lateinit var masthead: View
     private lateinit var homeButton: Button
     private lateinit var libraryButton: Button
     private lateinit var companionButton: Button
@@ -240,6 +247,9 @@ class PlaybackActivity : Activity() {
         getPreferences(MODE_PRIVATE).registerOnSharedPreferenceChangeListener(libraryListener)
         reloadLibrary()
         handler.post(refreshLoop)
+        account.observe = accountObserver
+        drawAccountEqs()
+        account.check()
     }
 
     private fun reloadLibrary() {
@@ -254,6 +264,8 @@ class PlaybackActivity : Activity() {
     }
 
     override fun onPause() {
+        if (account.observe === accountObserver) account.observe = null
+        handler.removeCallbacks(expireAccountCode)
         getPreferences(MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(libraryListener)
         handler.removeCallbacks(updateSavedPresets)
         handler.removeCallbacks(refreshLoop)
@@ -261,6 +273,7 @@ class PlaybackActivity : Activity() {
     }
 
     override fun onDestroy() {
+        accountDialog?.dismiss()
         restoreOffer?.dismiss()
         bugDialog?.dismiss()
         deletePresetDialog?.dismiss()
@@ -310,6 +323,7 @@ class PlaybackActivity : Activity() {
             setPaddingRelative(dp(10), dp(8), dp(10), dp(8))
             setButtonIcon(R.drawable.ic_bug)
         }, -2, -2)
+        masthead = header
         root.addView(header, -1, -2)
         root.addView(divider())
 
@@ -505,37 +519,45 @@ class PlaybackActivity : Activity() {
     private fun buildLibrary(): FrameLayout = FrameLayout(this).apply {
         val content = column().apply {
             setPaddingRelative(dp(16), dp(8), dp(16), dp(10))
-            addView(label("Preset library", 25, appearance.ink, true).apply { isAccessibilityHeading = true })
-            query = textInput("Search presets", 100, EditorInfo.IME_ACTION_SEARCH)
-            query.addTextChangedListener(object : TextWatcher {
-                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = updateLibrary(resetScroll = true)
-                override fun afterTextChanged(s: Editable?) = Unit
-            })
-            addView(query, spaced(10))
-            val tools = LinearLayout(this@PlaybackActivity).apply {
-                isBaselineAligned = false
-                kindButton = button("All presets", action = ::chooseKind)
-                addView(kindButton, LinearLayout.LayoutParams(0, -1, 1f))
-                addView(button("Create EQ", prominent = true, action = ::openGenerator),
-                    LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = dp(8) })
-                addView(button("Import TXT", action = ::openTextFile),
-                    LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = dp(8) })
+            val config = resources.configuration
+            val scrollTools = config.screenHeightDp < 500 || config.fontScale >= 1.5f
+            accountButton = button("Account EQs", action = ::showAccountEqs)
+            if (scrollTools) addView(accountButton)
+            val controls = column().apply {
+                if (!scrollTools)
+                    addView(label("Preset library", 25, appearance.ink, true).apply { isAccessibilityHeading = true })
+                query = textInput("Search presets", 100, EditorInfo.IME_ACTION_SEARCH)
+                query.addTextChangedListener(object : TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = updateLibrary(resetScroll = !scrollTools)
+                    override fun afterTextChanged(s: Editable?) = Unit
+                })
+                addView(query, spaced(10))
+                val tools = LinearLayout(this@PlaybackActivity).apply {
+                    isBaselineAligned = false
+                    kindButton = button("All presets", action = ::chooseKind)
+                    addView(kindButton, LinearLayout.LayoutParams(0, -1, 1f))
+                    addView(button("Create EQ", prominent = true, action = ::openGenerator),
+                        LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = dp(8) })
+                    addView(button("Import TXT", action = ::openTextFile),
+                        LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = dp(8) })
+                }
+                addView(tools, spaced(8))
+                val backupTools = LinearLayout(this@PlaybackActivity).apply {
+                    isBaselineAligned = false
+                    backupButton = button("Back up library", action = ::chooseLibraryBackupDestination)
+                    addView(backupButton, LinearLayout.LayoutParams(0, -1, 1f))
+                    addView(button("Restore library", action = ::chooseLibraryBackup),
+                        LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = dp(8) })
+                }
+                addView(backupTools, spaced(8))
+                if (!scrollTools) addView(accountButton, spaced(8))
             }
-            addView(tools, spaced(8))
-            val backupTools = LinearLayout(this@PlaybackActivity).apply {
-                isBaselineAligned = false
-                backupButton = button("Back up library", action = ::chooseLibraryBackupDestination)
-                addView(backupButton, LinearLayout.LayoutParams(0, -1, 1f))
-                addView(button("Restore library", action = ::chooseLibraryBackup),
-                    LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = dp(8) })
-            }
-            addView(backupTools, spaced(8))
+            if (!scrollTools) addView(controls)
             val results = FrameLayout(this@PlaybackActivity)
             addView(results, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(8) })
             rows = PresetRows()
             presetList = ListView(this@PlaybackActivity).apply {
-                adapter = rows
                 itemsCanFocus = true
                 divider = android.graphics.drawable.ColorDrawable(appearance.line)
                 dividerHeight = dp(1)
@@ -545,11 +567,116 @@ class PlaybackActivity : Activity() {
                 setPaddingRelative(0, dp(16), 0, dp(16))
                 accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             }
-            results.addView(libraryEmpty, -1, -2)
-            presetList.emptyView = libraryEmpty
+            if (scrollTools) {
+                presetList.addHeaderView(libraryEmpty, null, false)
+                while (controls.childCount > 0) {
+                    val tool = controls.getChildAt(0)
+                    val margin = (tool.layoutParams as LinearLayout.LayoutParams).topMargin
+                    controls.removeViewAt(0)
+                    val row = FrameLayout(this@PlaybackActivity).apply {
+                        addView(tool, FrameLayout.LayoutParams(-1, -2).apply { topMargin = margin })
+                    }
+                    presetList.addFooterView(row, null, false)
+                }
+            } else {
+                results.addView(libraryEmpty, -1, -2)
+                presetList.emptyView = libraryEmpty
+            }
+            presetList.adapter = rows
         }
         addView(content, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER_HORIZONTAL))
         limitWidth(this, content)
+    }
+
+    private fun showAccountEqs() {
+        val content = column().apply {
+            setBackgroundColor(appearance.background)
+            setPaddingRelative(dp(20), dp(12), dp(20), dp(16))
+        }
+        val scroll = ScrollView(this).apply { addView(content) }
+        accountContent = content
+        accountDialog = AlertDialog.Builder(this).setTitle("Account EQs")
+            .setView(scroll).setNegativeButton("Close", null).create().also { dialog ->
+                dialog.setOnDismissListener { accountContent = null; accountDialog = null }
+                dialog.show()
+            }
+        drawAccountEqs()
+    }
+
+    private fun drawAccountEqs() {
+        accountButton.text = if (account.entries.isEmpty()) "Account EQs" else "Account EQs (${account.entries.size})"
+        handler.removeCallbacks(expireAccountCode)
+        val approval = account.approval
+        if (!account.busy && approval != null) {
+            val remaining = approval.issued + 600_000 - System.currentTimeMillis()
+            handler.postDelayed(expireAccountCode, remaining.coerceAtLeast(0))
+        }
+        val content = accountContent ?: return
+        content.removeAllViews()
+        fun copy(text: String) {
+            content.addView(label(text, 15, appearance.ink), spaced(8))
+        }
+        fun action(text: String, perform: () -> Unit) {
+            content.addView(button(text, action = perform), spaced(8))
+        }
+        if (account.busy) {
+            copy("Checking account EQs…")
+            return
+        }
+        copy(when (account.state) {
+            AccountEqs.State.UNLINKED -> "Link your Sync account to read saved website EQs and their channel matches. PhoneEQ keeps a copy for offline use. Presets you save on this phone stay after disconnecting."
+            AccountEqs.State.WAITING -> "Waiting for approval. Compare this code in your browser within 10 minutes."
+            AccountEqs.State.LINKED -> if (account.entries.isEmpty()) "No EQs are saved to your Sync account yet."
+                else "Choose an EQ to review and save a phone preset."
+            AccountEqs.State.PAUSED -> "Account access is unavailable. Sync may be off or this phone’s access may have been removed. Turn Sync back on to use an active link again."
+            AccountEqs.State.OFFLINE -> if (account.entries.isEmpty()) "Couldn’t reach account Sync. Try again when you’re online."
+                else "Offline. Showing the last downloaded account EQs."
+            AccountEqs.State.ERROR -> "Couldn’t verify the account library. Try checking again."
+            AccountEqs.State.EXPIRED -> "This code expired. Get a new code to link your account."
+            AccountEqs.State.CANCELLED -> "Approval was cancelled. Do not approve the old code. Get a new code to link your account."
+            AccountEqs.State.WRONG_APP -> "The website did not grant PhoneEQ access. Try again when PhoneEQ linking is available."
+        })
+        if (account.disconnectUnconfirmed) copy("The old link may still be active on the website. Remove it under Linked phones.")
+        if (approval != null) {
+            content.addView(label(approval.code, 24, appearance.ink, true), spaced(8))
+            action("Open approval in browser") { openAccountApproval(approval, false) }
+            action("Share approval link") { openAccountApproval(approval, true) }
+        }
+        if (account.hasLink || approval != null || account.state == AccountEqs.State.ERROR)
+            action("Check again") { account.check(force = true) }
+        for (entry in account.entries) {
+            val text = entry.text
+            if (text == null) {
+                copy("${entry.name} · EQ unavailable")
+            } else {
+                action(entry.name) {
+                    accountDialog?.dismiss()
+                    stagePreset { PresetInput.parse(text, entry.name) }
+                }
+                if (entry.matchOmitted) copy("Channel match unavailable for ${entry.name}.")
+            }
+        }
+        if (account.hasLink) action("Disconnect", account::disconnect)
+        else if (approval != null) action("Cancel request", account::cancelRequest)
+        if (!account.hasLink || account.state == AccountEqs.State.PAUSED) {
+            action(when {
+                account.hasLink -> "Link again"
+                approval != null || account.state == AccountEqs.State.EXPIRED -> "Get a new code"
+                else -> "Link account"
+            }) { account.startLink() }
+        }
+    }
+
+    private fun openAccountApproval(approval: AccountEqs.Approval, share: Boolean) {
+        val intent = if (share) {
+            Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
+                .putExtra(Intent.EXTRA_TEXT, approval.url), "Share approval link")
+        } else Intent(Intent.ACTION_VIEW, Uri.parse(approval.url))
+        try {
+            startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            notifyUser("No app could open the approval link.")
+        }
     }
 
     private fun selectPreset(id: String) {
@@ -694,6 +821,7 @@ class PlaybackActivity : Activity() {
         kindButton.contentDescription = "Filter presets, ${kindButton.text}"
         libraryEmpty.update(if (saved.isEmpty()) "Create an EQ, import a TXT file or open a fit from YYEQ5K to save a preset."
             else "No matching presets.")
+        if (presetList.emptyView == null) libraryEmpty.visible(rows.items.isEmpty())
         rows.notifyDataSetChanged()
         if (resetScroll) presetList.setSelection(0)
     }
@@ -966,6 +1094,7 @@ class PlaybackActivity : Activity() {
         val ready = next == Setup.READY
         val reviewing = screen == Screen.REVIEW
         val browsing = screen == Screen.LIBRARY
+        masthead.visible(!browsing || resources.configuration.screenHeightDp >= 500)
         val preset = if (reviewing) incoming else selected
         home.visible(!browsing)
         libraryPanel.visible(browsing)
@@ -1363,6 +1492,7 @@ class PlaybackActivity : Activity() {
         private const val GENERATE_EQ = 7
         private const val RESTORE_OFFER_SEEN = "libraryRestoreOfferSeen"
         private const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
-        private val COMPANION_PACKAGES = setOf("com.yinyangeq.android.companion", "com.yinyangeq.companion.preview", "com.yinyangeq.companion.gainpreview")
+        private val COMPANION_PACKAGES = setOf("com.yinyangeq.android.companion") +
+            BuildConfig.COMPANION_PREVIEW_PACKAGES.split(',').filter(String::isNotEmpty)
     }
 }
