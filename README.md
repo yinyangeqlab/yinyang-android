@@ -17,7 +17,7 @@ App Manager checks each APK’s SHA-256 checksum, package ID, build number, and 
 
 Choose **System Wide PEQ** in App Manager or download the YinYang Phone EQ APK directly for system-wide equalization of Android media and games. Start Shizuku with wireless debugging, then allow Phone EQ in Shizuku. To use a Companion fit in the separate Phone EQ app, select **YinYang Phone EQ** as the fit destination, pick Main EQ, Channel Match, or Paired EQ, and choose **Review in Phone EQ**. [Setup and Quve credits](android-playback/)
 
-Companion uses the same five fitting methods as Personal EQ Tuning on the website, including All-Band Fit. It checks for a compatible fitter update when you open Auto EQ online and can generate EQ offline with its bundled fitter. Your measurement and target stay on the device during fitting.
+Companion offers five fitting methods, including All-Band Fit, which the website also uses. It checks for a compatible fitter update when you open Auto EQ online and can generate EQ offline with its bundled fitter. Your measurement and target stay on the device during fitting.
 
 Android lists the three apps as **YYEQ App Manager**, **YYEQ 5K**, and **YYEQ PhoneEQ**. Phone EQ can back up saved presets from **Library**. Companion can back up saved presets and measurements from **Settings → Back up local library**. Save a backup to a shared folder before uninstalling if you want to restore it later.
 
