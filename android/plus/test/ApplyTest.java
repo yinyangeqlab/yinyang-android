@@ -15,8 +15,10 @@ final class ApplyTest {
         final Map<Integer, byte[]> state = new HashMap<>();
         final ArrayDeque<byte[]> queue = new ArrayDeque<>();
         final ByteArrayOutputStream collected = new ByteArrayOutputStream();
-        int index, writes, failAt, badAckAt, fragmentCount;
+        int index, writes, failAt, badAckAt, fragmentCount, dropAt, parts;
         boolean mismatch, lost;
+        /** Saved slots, keyed by selector register * 256 + slot. Selecting one loads it, as the 5K Plus does. */
+        final Map<Integer, byte[]> flash = new HashMap<>();
         Device() {
             for (int pair[] : new int[][]{{0x80,4},{0x90,4},{0xa0,4},{0xb0,4},{0x93,76},{0xa3,256},{0xb3,196}}) {
                 byte[] bytes = new byte[pair[1]];
@@ -36,6 +38,7 @@ final class ApplyTest {
             if (lost) throw new IOException("Disconnected");
             int cmd = (report[3] & 255) << 8 | (report[4] & 255), end = (report[1] & 255) + 2;
             if (cmd == 0x9002) {
+                index = 0; collected.reset(); // A read clears an unfinished split write, as on the 5K Plus.
                 ByteArrayOutputStream bytes = new ByteArrayOutputStream();
                 for (int i = 6; i < end; i += 2) {
                     int id = report[i] & 255;
@@ -51,15 +54,22 @@ final class ApplyTest {
             } else {
                 expect(cmd == 0x9004); // No flash save, reset, volume, or firmware operations.
                 int h = report[5] & 255;
-                expect((h & 31) == index++);
-                collected.write(report, 6, end - 6);
+                if (++parts == dropAt) throw new IOException("Message lost");
+                // The 5K Plus keeps the first part it holds and answers a repeated one without using it.
+                if ((h & 31) >= index) {
+                    expect((h & 31) == index++);
+                    collected.write(report, 6, end - 6);
+                }
                 if ((h & 128) == 0) {
                     respond(0x9001, 128, new byte[]{(byte) h, (byte) (++fragmentCount == badAckAt ? 1 : 0)});
                     if (fragmentCount == badAckAt) { index = 0; collected.reset(); }
                 } else {
                     byte[] data = collected.toByteArray();
                     expect(data.length == 2 + (data[1] & 255) * 4);
-                    state.put(data[0] & 255, Arrays.copyOfRange(data, 2, data.length));
+                    int tag = data[0] & 255;
+                    state.put(tag, Arrays.copyOfRange(data, 2, data.length));
+                    byte[] stored = data.length == 6 ? flash.get(tag * 256 + (data[5] & 255)) : null;
+                    if (stored != null) state.put(tag + 3, stored.clone());
                     collected.reset(); index = 0;
                     if (++writes == failAt) { lost = true; throw new IOException("Cable removed"); }
                 }
@@ -136,6 +146,30 @@ final class ApplyTest {
                 }
             }
         }
+        // One lost message on a link that stays open. The first part of a split write must not join the restored EQ.
+        for (PlusPreset.Mode mode : PlusPreset.Mode.values()) for (int size : new int[]{40,120}) {
+            PlusPreset.Banks wanted = mode == PlusPreset.Mode.LAYERED ? plan : PlusPreset.banks(mode, common, left, right, false);
+            Device complete = new Device();
+            new PlusApply(complete, status("1.0.4", size)).apply(mode, wanted);
+            for (int drop = 1; drop <= complete.parts; drop++) {
+                Device d = new Device();
+                Map<Integer, byte[]> before = new HashMap<>(d.state);
+                d.dropAt = drop;
+                try { new PlusApply(d, status("1.0.4", size)).apply(mode, wanted); throw new AssertionError("False success after a lost message"); }
+                catch (IOException restored) { expect(restored.getMessage().contains("restored and verified")); }
+                for (int id : before.keySet()) expect(Arrays.equals(before.get(id), d.state.get(id)));
+            }
+        }
+        // An interrupted apply returns to a named slot whose working filters had been edited.
+        Device edited = new Device();
+        edited.state.get(0x90)[3] = 30; edited.state.get(0xa0)[3] = 31;
+        edited.flash.put(0x90 * 256 + 30, new byte[76]);
+        edited.flash.put(0xa0 * 256 + 31, new byte[256]);
+        Map<Integer, byte[]> named = new HashMap<>(edited.state);
+        edited.badAckAt = 1;
+        try { new PlusApply(edited,status("1.0.4",40)).apply(PlusPreset.Mode.LAYERED,plan); throw new AssertionError(); }
+        catch (IOException restored) { expect(restored.getMessage().contains("restored and verified")); }
+        for (int id : named.keySet()) expect(Arrays.equals(named.get(id), edited.state.get(id)));
         expect(PlusApply.supports(status("1.0.3",120)));
         expect(PlusApply.supports(status("1.0.4",120)));
         expect(!PlusApply.supports(status("1.0.4",39)));

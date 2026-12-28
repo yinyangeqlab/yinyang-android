@@ -25,15 +25,15 @@ internal data class LibraryBackup(val presets: List<EqPreset>, val selectedId: S
 
         fun read(input: InputStream): LibraryBackup {
             val bytes = input.readNBytes(MAX_BYTES + 1)
-            require(bytes.size <= MAX_BYTES) { "Choose a Phone EQ backup under 16 MB." }
+            require(bytes.size <= MAX_BYTES) { "Choose a PhoneEQ backup under 16 MB." }
             val source = JSONTokener(bytes.toString(Charsets.UTF_8).removePrefix("\uFEFF"))
             val backup = source.nextValue()
             require(backup is JSONObject && source.nextClean() == '\u0000') {
-                "Choose a Phone EQ library backup file."
+                "Choose a PhoneEQ library backup file."
             }
-            require(backup.opt("format") == FORMAT) { "Choose a Phone EQ library backup file." }
-            require(backup.opt("version") == VERSION) { "This backup version needs a different version of Phone EQ." }
-            require(backup.length() == 4 && backup.has("selectedId")) { "The backup format does not match Phone EQ." }
+            require(backup.opt("format") == FORMAT) { "Choose a PhoneEQ library backup file." }
+            require(backup.opt("version") == VERSION) { "This backup version needs a different version of PhoneEQ." }
+            require(backup.length() == 4 && backup.has("selectedId")) { "The backup format does not match PhoneEQ." }
             val entries = backup.getJSONArray("presets")
             val ids = mutableSetOf<String>()
             val presets = List(entries.length()) { index ->

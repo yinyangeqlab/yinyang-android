@@ -26,6 +26,53 @@ final class PeqSession {
     static int selector(EqSnapshot s, int g) {
         return s.configuration[3 + 9 * g] & 255;
     }
+    /** The 5K holds an EQ this editor did not send. The listener decides which one to keep. */
+    static final class Changed extends ProtocolException {
+        Changed(String message) { super(message); }
+    }
+    /** A live write or a slot save that the 5K has not confirmed. */
+    boolean unfinished() { return pending != null || saveTarget >= 0; }
+    /**
+     * Where the shown EQ is and whether it is what the listener hears.
+     * unverified is a slot whose save was left without checking it, or -1.
+     */
+    static String place(boolean read, boolean enabled, PeqSession session, Peq draft, int selected, int unverified) {
+        if (session != null && session.saveTarget >= 0) return "Save to slot " + (session.saveTarget - 21) + " not confirmed";
+        if (session != null && session.pending != null)
+            return "Not confirmed · The 5K may be playing only part of this EQ";
+        if (!read || session == null) return "Phone draft";
+        if (!draft.same(session.confirmed)) return "Phone draft · Not playing";
+        String heard = enabled ? "Playing on the 5K" : "On the 5K · EQ is off";
+        if (selected >= 22 && selected < 42)
+            return heard + (selected == unverified ? " · Slot " + (selected - 21) + " was not checked"
+                    : " · Saved in slot " + (selected - 21));
+        return heard + (selected == 255 ? " · Not saved in a slot" : "");
+    }
+    /** What the listener gives up by continuing with the EQ on the 5K, or null when nothing is unfinished. */
+    String unfinishedLoss() {
+        if (saveTarget >= 0)
+            return "The save to slot " + (saveTarget - 21) + " was not confirmed. The slot may hold the new EQ, the earlier one, "
+                    + "or an incomplete save, and this app stops checking it.";
+        if (pending != null)
+            return "The last change was interrupted. The 5K may hold only part of it, and this app stops finishing it."
+                    + (savedOrigin() ? " Restore saved device EQ can still bring back the preset selected before." : "");
+        return null;
+    }
+    private boolean savedOrigin() { return originalSelector >= 0 && originalSelector < 42; }
+    /**
+     * Continue from what the 5K reports. The preset selected before an interrupted write stays the restore point
+     * as long as the 5K has not moved to another one.
+     */
+    static PeqSession adopt(PeqSession earlier, int group, int selected, Peq live) {
+        if (earlier == null || selected != 255 || !earlier.savedOrigin()) return new PeqSession(group, selected, live);
+        PeqSession next = new PeqSession(group, earlier.originalSelector, earlier.original);
+        next.confirmed = live.copy();
+        return next;
+    }
+    /** The slot that holds the active EQ although its save was never checked, or -1. */
+    static int unverifiedSlot(PeqSession earlier, int selected) {
+        return earlier != null && earlier.saveTarget >= 0 && earlier.saveTarget == selected ? selected : -1;
+    }
     private static void check(boolean ok, String message) throws ProtocolException {
         if (!ok)
             throw new ProtocolException(message);
@@ -51,11 +98,11 @@ final class PeqSession {
     void guard(EqSnapshot s, boolean requireEnabled) throws IOException {
         Peq live = block(s, group);
         int selected = selector(s, group);
-        check(selected == originalSelector || selected == 255 || (saveTarget >= 22 && selected == saveTarget),
-                "The active slot changed. Reopen the current preset before editing.");
-        check(live.same(confirmed) || (selected == originalSelector && live.same(original))
-                        || (pending != null && legalIntermediate(confirmed, pending, live)),
-                "The 5K settings changed outside this editor. Reopen the current preset.");
+        if (selected != originalSelector && selected != 255 && !(saveTarget >= 22 && selected == saveTarget))
+            throw new Changed("Another preset is active on the 5K.");
+        if (!live.same(confirmed) && !(selected == originalSelector && live.same(original))
+                && !(pending != null && legalIntermediate(confirmed, pending, live)))
+            throw new Changed("The EQ on the 5K changed outside this app.");
         check((!requireEnabled || (s.configuration[4 + 9 * group] & 1) != 0) && live.parametric(),
                 "Enable this PEQ group on the 5K first.");
     }

@@ -43,7 +43,7 @@ final class ResponseView extends View {
         paint.setStyle(Paint.Style.FILL);
         for (int k = -1; k <= 1; k++) {
             float y = (top + bottom) / 2 - k * (bottom - top) / 2;
-            paint.setColor(LabStyle.LINE);
+            paint.setColor(LabStyle.GRID);
             canvas.drawLine(left, y, right, y, paint);
             paint.setColor(LabStyle.MUTED);
             canvas.drawText(k == 0 ? "0 dB" : (k == 1 ? "+" : "−") + (int) bound, 1, y + 3, paint);
@@ -52,7 +52,7 @@ final class ResponseView extends View {
         String[] labels = {"20", "100", "1k", "5k", "20k"};
         for (int i = 0; i < ticks.length; i++) {
             float x = left + (right - left) * (float) (Math.log(ticks[i] / 20.0) / Math.log(1000));
-            paint.setColor(LabStyle.LINE);
+            paint.setColor(LabStyle.GRID);
             canvas.drawLine(x, top, x, bottom, paint);
             paint.setColor(LabStyle.MUTED);
             float width = paint.measureText(labels[i]);
@@ -67,6 +67,7 @@ final class ResponseView extends View {
             paint.setColor(CompanionPresetPicker.comparisonColor(getContext(),c));
             paint.setAlpha(c == channel ? 255 : 160);
             paint.setStrokeWidth(c == channel ? 2.6f : 1.4f);
+            paint.setPathEffect(c == 1 ? new DashPathEffect(LabStyle.DASH, 0) : null);
             Path p = new Path();
             for (int i = 0; i < 160; i++) {
                 float x = left + (right - left) * i / 159,
@@ -79,6 +80,7 @@ final class ResponseView extends View {
             canvas.drawPath(p, paint);
         }
         paint.setAlpha(255);
+        paint.setPathEffect(null);
         canvas.restore();
     }
 }

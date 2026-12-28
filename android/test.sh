@@ -12,3 +12,4 @@ java -cp "$scratch" com.yinyangeq.qudelixprobe.ReversibleEqTestTest
 java -cp "$scratch" com.yinyangeq.qudelixprobe.PresetPickerTest
 java -cp "$scratch" com.yinyangeq.qudelixprobe.WorkbenchTest
 java -cp "$scratch" com.yinyangeq.qudelixprobe.ResponseGraphTest
+node "$root/sync/test-library.mjs"

@@ -60,16 +60,18 @@ abstract class AppearanceActivity extends Activity {
             android.graphics.Insets area = insets.getInsets(
                     WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
             view.setPadding(area.left, area.top, area.right, area.bottom);
-            android.graphics.Insets bars=insets.getInsets(WindowInsets.Type.systemBars());
-            AppearanceActivity.systemBarInsets(view,bars.top,bars.bottom,bars.left,bars.right);
         } else {
             view.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
                     insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
         }
     }
 
-    static final String[] THEMES = {"Rain Garden", "AMOLED black", "Light", "Forest", "YinYangEQ theme"};
-    private int applied;
+    static final int SOFT_LIGHT = 2, SYSTEM = 5, DARK = 6, LIGHT = 7, MONO_BLACK = 8, MONO_WHITE = 9;
+    /** The website's choices first, then the app's earlier themes. Saved numbers never change meaning. */
+    private static final int[] CHOICES = {SYSTEM, DARK, LIGHT, MONO_BLACK, MONO_WHITE}, OLDER = {0, 1, SOFT_LIGHT, 3, 4};
+    private static final String[] NAMES = {"Blue", "AMOLED Black", "Soft Light", "Green", "YinYangEQ",
+            "System", "Dark", "Light", "Mono", "Mono on White"};
+    private int applied, chosen;
     private boolean openingTab;
     @SuppressWarnings("deprecation")
     final void openTab(android.content.Intent intent,int request){
@@ -87,7 +89,28 @@ abstract class AppearanceActivity extends Activity {
     @SuppressWarnings("deprecation")
     final void closeTab(){finish();overridePendingTransition(0,0);}
 
-    static int theme(Context c) { return c.getSharedPreferences("appearance", MODE_PRIVATE).getInt("theme",1); }
+    private static int chosenTheme(Context c) {
+        android.content.SharedPreferences store=c.getSharedPreferences("appearance",MODE_PRIVATE);
+        if(!store.contains("theme"))store.edit().putInt("theme",startingTheme(c)).apply();
+        int saved=store.getInt("theme",SYSTEM);
+        return saved>=0 && saved<NAMES.length?saved:SYSTEM;
+    }
+    /** Only a new install starts on System. An update keeps the look the app had, which was AMOLED Black. */
+    private static int startingTheme(Context c) {
+        try{
+            android.content.pm.PackageInfo app=c.getPackageManager().getPackageInfo(c.getPackageName(),0);
+            return app.firstInstallTime==app.lastUpdateTime?SYSTEM:1;
+        }catch(android.content.pm.PackageManager.NameNotFoundException impossible){return SYSTEM;}
+    }
+    /** The palette in use. System resolves to Dark or Light. */
+    static int theme(Context c) {
+        int chosen=chosenTheme(c);
+        if(chosen!=SYSTEM)return chosen;
+        int night=c.getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+        return night==android.content.res.Configuration.UI_MODE_NIGHT_NO?LIGHT:DARK;
+    }
+    /** An open screen keeps the palette it was drawn with, also after Android changes between day and night. */
+    static boolean light(Context c) { int theme=c instanceof AppearanceActivity?((AppearanceActivity)c).applied:theme(c); return theme==LIGHT || theme==MONO_WHITE || theme==SOFT_LIGHT; }
     static boolean hasScenery(int theme) { return theme == 0 || theme == 3; }
 
     @Override public void setContentView(View root) {
@@ -105,10 +128,13 @@ abstract class AppearanceActivity extends Activity {
         return new String[]{"Main EQ · USR", "Channel Match · SPK"};
     }
     @Override protected void onCreate(Bundle b) {
+        chosen=chosenTheme(this);
         applied=theme(this);
-        setTheme(applied==2 ? android.R.style.Theme_Material_Light_NoActionBar : android.R.style.Theme_Material_NoActionBar);
+        setTheme(applied==MONO_BLACK ? R.style.AppMono : applied==MONO_WHITE ? R.style.AppMonoWhite
+                : light(this) ? R.style.AppLight : R.style.AppDark);
         LabStyle.palette(applied);
         super.onCreate(b);
+        routeBack();
         getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(LabStyle.BG));
         if(Build.VERSION.SDK_INT>=34 && getIntent().getBooleanExtra("companionTab",false)){
             overrideActivityTransition(OVERRIDE_TRANSITION_OPEN,0,0);
@@ -118,31 +144,23 @@ abstract class AppearanceActivity extends Activity {
         getWindow().setNavigationBarColor(systemBarColor(this));
         View decor=getWindow().getDecorView();
         int flags=View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
-        decor.setSystemUiVisibility(decor.getSystemUiVisibility() & ~flags);
+        int shown=decor.getSystemUiVisibility();
+        decor.setSystemUiVisibility(light(this)?shown|flags:shown&~flags);
     }
-    static int systemBarColor(Context c) { return theme(c)==2 ? 0xff1d2634 : LabStyle.BG; }
-    static void systemBarInsets(View root,int top,int bottom,int left,int right) {
-        if(theme(root.getContext())!=2) return;
-        root.setForeground(new android.graphics.drawable.Drawable() {
-            final android.graphics.Paint p=new android.graphics.Paint();
-            public void draw(android.graphics.Canvas canvas) {
-                p.setColor(systemBarColor(root.getContext()));
-                int w=root.getWidth(), h=root.getHeight();
-                canvas.drawRect(0,0,w,top,p);canvas.drawRect(0,h-bottom,w,h,p);
-                canvas.drawRect(0,0,left,h,p);canvas.drawRect(w-right,0,w,h,p);
-            }
-            public void setAlpha(int a) {}
-            public void setColorFilter(android.graphics.ColorFilter filter) {}
-            public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
-        });
-    }
+    static int systemBarColor(Context c) { return LabStyle.BG; }
     @Override public void onWindowFocusChanged(boolean focus) {
         super.onWindowFocusChanged(focus);
         if (focus && android.os.Build.VERSION.SDK_INT>=30 && getWindow().getInsetsController()!=null) {
             int mask=android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
                     |android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-            getWindow().getInsetsController().setSystemBarsAppearance(0,mask);
+            getWindow().getInsetsController().setSystemBarsAppearance(light(this)?mask:0,mask);
         }
+    }
+    /** Android 16 no longer calls onBackPressed for apps that target it, so each screen's own Back needs this callback. */
+    private void routeBack() {
+        if(Build.VERSION.SDK_INT>=33 && !(this instanceof DevicePicker))
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,this::onBackPressed);
     }
     @Override protected void onStart() {
         super.onStart();
@@ -153,7 +171,10 @@ abstract class AppearanceActivity extends Activity {
                 DeviceBinding.manage(this);return;
             }
         }
-        if (applied!=theme(this)) recreate();
+        // Auto EQ and the Lab keep unfinished work in their page, so only a theme picked by the listener restarts them.
+        boolean keepsPage=this instanceof LabActivity || this instanceof TuningActivity || this instanceof PlusLab;
+        if (keepsPage?chosen!=chosenTheme(this):applied!=theme(this)) recreate();
+        else LabStyle.palette(applied);
     }
     boolean observesHardwareDisconnects() { return false; }
     void hardwareDisconnected(String address,int transport) {}
@@ -200,14 +221,23 @@ abstract class AppearanceActivity extends Activity {
         super.onPause();
     }
 
-    void chooseTheme() {
-        new AlertDialog.Builder(this).setTitle("Theme").setSingleChoiceItems(THEMES, applied,(d,i)->{
+    void chooseTheme() { chooseTheme("Theme",CHOICES,"More Themes"); }
+    private void chooseTheme(String title,int[] ids,String more) {
+        int chosen=chosenTheme(this), current=-1;
+        String[] labels=new String[ids.length];
+        for(int i=0;i<ids.length;i++){
+            labels[i]=NAMES[ids[i]];
+            if(ids[i]==chosen)current=i;
+        }
+        AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle(title).setSingleChoiceItems(labels,current,(d,i)->{
             d.dismiss();
-            if (i!=applied) {
-                getSharedPreferences("appearance",MODE_PRIVATE).edit().putInt("theme",i).apply();
+            if(ids[i]!=chosen){
+                getSharedPreferences("appearance",MODE_PRIVATE).edit().putInt("theme",ids[i]).apply();
                 recreate();
             }
-        }).setNegativeButton("Close",null).show();
+        }).setNegativeButton("Close",null);
+        if(more!=null)dialog.setNeutralButton(more,(d,w)->chooseTheme(more,OLDER,null));
+        dialog.show();
     }
 
 }

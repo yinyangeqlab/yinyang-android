@@ -24,7 +24,7 @@ final class FilterTable {
         n.setTextSize(15); n.setSingleLine(true);n.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_SIGNED|InputType.TYPE_NUMBER_FLAG_DECIMAL);
         n.setGravity(Gravity.CENTER);n.setFontFeatureSettings("tnum");n.setPadding(dp(c,2),0,dp(c,2),0);
         n.setBackgroundTintList(null);
-        n.setBackground(new android.graphics.drawable.InsetDrawable(surface(c,PANEL,LINE,5),0,dp(c,4),0,dp(c,4)));
+        n.setBackground(new android.graphics.drawable.InsetDrawable(surface(c,PANEL,CompanionActions.fieldEdge(),10),0,dp(c,4),0,dp(c,4)));
         n.setMinHeight(dp(c,48));n.setText(value);n.setSelectAllOnFocus(true);n.setContentDescription(label);n.setEnabled(enabled);
         return n;
     }
@@ -47,7 +47,7 @@ final class FilterTable {
             n.setText(value.startsWith("-") ? value.substring(1) : "-" + (value.startsWith("+") ? value.substring(1) : value));
             n.setSelection(n.length());
         });
-        quiet(minus);
+        bare(minus);
         minus.setContentDescription("Add or remove minus sign");
         minus.setVisibility(View.INVISIBLE);
         row.addView(minus,dp(c,48),dp(c,48));
@@ -84,6 +84,7 @@ final class FilterTable {
         private final TextView description;
         private final String device;
         private long started;
+        private String result="";
         private final Runnable settled=()->showVerified();
         SyncStatus(Context c,String device){
             super(c);
@@ -105,12 +106,14 @@ final class FilterTable {
             description.setText("Checking device EQ…");
             setVisibility(View.VISIBLE);
         }
-        void verified(){
+        void verified(){verified("Verified on "+device);}
+        void verified(String value){
             removeCallbacks(settled);
+            result=value;
             long delay=started+320-android.os.SystemClock.uptimeMillis();
             if(started!=0 && delay>0)postDelayed(settled,delay);else showVerified();
         }
-        private void showVerified(){message("Verified on "+device);}
+        private void showVerified(){message(result);}
         @Override protected void onDetachedFromWindow(){removeCallbacks(settled);super.onDetachedFromWindow();}
     }
     static void preampScope(LinearLayout parent,boolean withChannelMatch) {
@@ -148,7 +151,7 @@ final class FilterTable {
         String entry=grid==null?"Band "+label:paired?"Both ears "+bandName:(grid.side==0?"Left ":"Right ")+bandName;
         TextView band=text(c,label,14,INK,true);band.setGravity(Gravity.CENTER);
         Button del=CompanionActions.buttonForSize(c,"×",false,()->remove.accept(Removal.BOTH));
-        quiet(del);del.setMinHeight(dp(c,48));del.setMinimumHeight(dp(c,48));del.setPadding(0,0,0,0);del.setMinimumWidth(0);del.setMinWidth(0);del.setTextSize(20);
+        bare(del);del.setPadding(0,0,0,0);del.setMinimumWidth(0);del.setMinWidth(0);del.setTextSize(20);
         del.setContentDescription("Remove "+entry);del.setEnabled(enabled);
         if(paired)del.setOnClickListener(v->{
             PopupMenu menu=new PopupMenu(c,del);
@@ -165,7 +168,7 @@ final class FilterTable {
         EditText f=field(c,entry+" frequency",String.valueOf(hz),enabled);
         EditText g=field(c,(paired?"Left "+bandName:entry)+" gain",gainText(gain,grid!=null),enabled);
         EditText rightGain=paired?field(c,"Right "+bandName+" gain",gainText(otherGain,true),enabled):null;
-        EditText width=field(c,entry+" Q",Peq.fmt("%.4f",q/1024.0).replaceFirst("0+$","").replaceFirst("[.]$",""),enabled);
+        EditText width=field(c,entry+" Q",Peq.qText(q),enabled);
         EditText[] inputs=paired?new EditText[]{f,g,rightGain,width}:new EditText[]{f,g,width};
         if(grid!=null){
             int left=CompanionEditor.left(c,null),right=CompanionEditor.right(c);
@@ -188,7 +191,8 @@ final class FilterTable {
                 for(EditText n:inputs)if(!complete(n.getText().toString()))return;
                 String previous=saved;saved=now;
                 try{
-                    apply.set(choice[0],f.getText().toString(),g.getText().toString(),paired?rightGain.getText().toString():null,width.getText().toString());
+                    apply.set(choice[0],f.getText().toString(),g.getText().toString(),paired?rightGain.getText().toString():null,
+                        Peq.qValue(width.getText().toString(),q));
                     for(EditText n:inputs)if(n.getError()!=null)n.setError(null);
                 }catch(IllegalArgumentException e){saved=previous;
                     String msg=e.getMessage();EditText bad=msg!=null && msg.toLowerCase(java.util.Locale.ROOT).contains("gain")?

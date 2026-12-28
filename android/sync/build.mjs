@@ -9,10 +9,10 @@ const candidate=path.join(workspace,'work/companion-readonly-sync/site');
 const source=process.env.YINYANG_FITTER_SITE || (fs.existsSync(path.join(release,'site/lib/companion-fitter.js'))?path.join(release,'site'):candidate);
 const engine=process.env.YINYANG_ENGINE_ASSETS || path.join(release,'dist/client/vendor/peqdb-autoeq');
 const {compileCompanionFitter}=await import(pathToFileURL(path.join(source,'../scripts/build/companion-fitter.mjs')).href);
-const {worker,manifest}=compileCompanionFitter(engine);
+const {worker,manifest}=compileCompanionFitter(engine,2);
 const dest=process.argv[2];fs.mkdirSync(dest,{recursive:true});
 fs.writeFileSync(path.join(dest,'fitter-version.txt'),manifest.sha256);
-const parser=await build({stdin:{contents:"export {parseCurve} from './curves';export {response,peqCoefficients} from './autoeq';export {averageChannels,at} from './channel-balance';",resolveDir:path.join(source,'lib')},absWorkingDir:workspace,bundle:true,format:'iife',globalName:'Curves',write:false,tsconfig:path.join(source,'tsconfig.json')});
+const parser=await build({stdin:{contents:"export {parseCurve} from './curves';export {response,peqCoefficients} from './autoeq';export {averageChannels,at} from './channel-balance';export {peakBoost} from './preference-finalize';",resolveDir:path.join(source,'lib')},absWorkingDir:workspace,bundle:true,format:'iife',globalName:'Curves',write:false,tsconfig:path.join(source,'tsconfig.json')});
 // Website export formats come from a separate pinned snapshot so the fitter worker stays unchanged.
 const exportSite=process.env.YINYANG_EXPORT_SITE || path.join(workspace,'work/platform-export-242/site');
 const exportsBundle=await build({stdin:{contents:"export {buildPlatformEq,platformEqIssue,supportsContents,EXPORT_DESTINATIONS} from './platform-eq-export';",resolveDir:path.join(exportSite,'lib')},absWorkingDir:workspace,bundle:true,format:'iife',globalName:'PlatformExports',write:false,tsconfig:path.join(exportSite,'tsconfig.json')});

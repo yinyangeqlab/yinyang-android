@@ -15,7 +15,9 @@ public final class OfflineFitter {
     private static final int LIMIT=1024*1024;
     public OfflineFitter(Context context,String origin) throws IOException {
         this.origin=origin;
-        file=new AtomicFile(new File(context.getNoBackupFilesDir(),"fitter-v1-all-band"));
+        // Version 1 downloads belong to earlier app versions.
+        new AtomicFile(new File(context.getNoBackupFilesDir(),"fitter-v1-all-band")).delete();
+        file=new AtomicFile(new File(context.getNoBackupFilesDir(),"fitter-v2"));
         try(InputStream input=context.getAssets().open("fitter-version.txt")){bundled=read(input,128).trim();}
     }
     public static String read(InputStream input,int limit)throws IOException{
@@ -35,7 +37,7 @@ public final class OfflineFitter {
         }catch(Exception ignored){return "";}
     }
     private String download(String suffix,int limit)throws IOException{
-        HttpURLConnection c=(HttpURLConnection)new URL(origin+"/vendor/peqdb-autoeq/companion-v1."+suffix).openConnection();
+        HttpURLConnection c=(HttpURLConnection)new URL(origin+"/vendor/peqdb-autoeq/companion-v2."+suffix).openConnection();
         try{c.setInstanceFollowRedirects(false);c.setConnectTimeout(3500);c.setReadTimeout(8000);c.setUseCaches(false);
             if(c.getResponseCode()!=200)throw new IOException("Fitter update unavailable.");
             try(InputStream in=c.getInputStream()){return read(in,limit);}

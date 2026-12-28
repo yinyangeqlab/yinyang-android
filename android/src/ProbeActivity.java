@@ -98,7 +98,7 @@ public final class ProbeActivity extends AppearanceActivity {
         returningToDevice=savedInstanceState==null?getIntent().getBooleanExtra("connectRadio",false) || getIntent().getBooleanExtra("pairedPicker",false):savedInstanceState.getBoolean("returningToDevice");
         if(returningToDevice)screen.connectionOnly();
         LinearLayout content = screen.diagnostics;
-        TextView title = addText(content, "Debug", 30);
+        TextView title = addText(content, "Debug", 24);
         if (Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
         connect = CompanionActions.secondary(this, "Probe paired 5K", () -> selectDevice(Operation.PROBE));
         compatibilityCheck = CompanionActions.primary(this, "Check firmware compatibility",
@@ -425,7 +425,7 @@ public final class ProbeActivity extends AppearanceActivity {
         if (index < 0 || index >= operations.length) return;
         if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) selectDevice(operations[index]);
         else {
-            showStatus("Allow Nearby devices so Companion can read the paired 5K.");
+            showStatus("Allow Nearby devices so this app can read the paired 5K.");
             if (results.length > 0 && !shouldShowRequestPermissionRationale(Manifest.permission.BLUETOOTH_CONNECT)) {
                 new AlertDialog.Builder(this).setTitle("Allow Nearby devices")
                         .setMessage("Open Permissions in app settings, allow Nearby devices, then return and tap Connect.")
@@ -434,7 +434,7 @@ public final class ProbeActivity extends AppearanceActivity {
                                 startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                                         android.net.Uri.fromParts("package", getPackageName(), null)));
                             } catch (ActivityNotFoundException | SecurityException unavailable) {
-                                showStatus("Open Companion’s permissions in Android Settings and allow Nearby devices.");
+                                showStatus("Open this app’s permissions in Android Settings and allow Nearby devices.");
                             }
                         }).setNegativeButton("Cancel", null).show();
             }
@@ -599,10 +599,19 @@ public final class ProbeActivity extends AppearanceActivity {
 
     private void resetEditorAfterPresetChange(BluetoothDevice device, int group) {
         android.content.SharedPreferences.Editor editing = getSharedPreferences("peq-workbench", MODE_PRIVATE).edit();
-        String stage = device.getAddress() + "." + group + ".";
-        for (String item : new String[]{"original", "selector", "confirmed", "pending", "target", "newName",
-                "draft", "staged", "title", "document", "editUndo", "editRedo"})
+        android.content.SharedPreferences records = getSharedPreferences("peq-workbench", MODE_PRIVATE);
+        String stage = device.getAddress() + "." + group + ".", draft = records.getString(stage + "draft", null);
+        // The editor starts from the new preset, and Undo there brings back the draft it replaced.
+        String steps = "";
+        if (draft != null) try {
+            steps = EqEditHistory.replacing(group, records.getString(stage + "editUndo", ""),
+                    new Peq(group, java.util.Base64.getDecoder().decode(draft)),
+                    DeviceWorkbench.source(records, device.getAddress(), group), null);
+        } catch (IllegalArgumentException unreadable) { /* An unreadable draft cannot be brought back. */ }
+        for (String item : new String[]{"original", "selector", "confirmed", "pending", "target", "newName", "oldName",
+                "draft", "staged", "title", "titleEdited", "document", "reload", "unverified", "editRedo"})
             editing.remove(stage + item);
+        editing.putString(stage + "editUndo", steps);
         editing.apply();
     }
 

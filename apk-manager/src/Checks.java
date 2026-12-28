@@ -74,7 +74,7 @@ public final class Checks extends JobService {
                 updates.load(true);
                 if (!stopped.get())
                     synchronized (Checks.class) {
-                        notifyReady(updates);
+                        notifyReady(this, updates, true);
                     }
             } catch (Exception e) {
                 retry = true;
@@ -90,34 +90,47 @@ public final class Checks extends JobService {
         return true;
     }
 
-    void notifyReady(Updates updates) {
-        if (!alertsEnabled(this)) return;
-        Set<String> selected = selectedApps(this);
-        StringBuilder available = new StringBuilder();
+    /** Matches the notification to the updates that are still waiting. Only the background check announces new ones. */
+    static synchronized void notifyReady(Context context, Updates updates, boolean announce) {
+        if (!alertsEnabled(context)) return;
+        Set<String> selected = selectedApps(context);
+        ArrayList<String> waiting = new ArrayList<>();
         ArrayList<Updates.App> pending = new ArrayList<>();
         for (Updates.App a : updates.apps.values())
-            if (a.wanted() && a.problem == null && (selected == null || selected.contains(a.id))) {
-                available.append(a.hash);
+            if (a.wanted() && a.problem == null && Rules.alertsFor(a.id, a.installed != null, selected)) {
+                waiting.add(a.hash);
                 pending.add(a);
             }
-        SharedPreferences prefs = getSharedPreferences("notifications", MODE_PRIVATE);
-        String marker = available.toString();
-        NotificationManager manager = getSystemService(NotificationManager.class);
-        if (pending.isEmpty()) {
+        SharedPreferences prefs = context.getSharedPreferences("notifications", MODE_PRIVATE);
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        Rules.Notice notice = Rules.notice(waiting, prefs.getString("ready", ""));
+        if (notice == Rules.Notice.REMOVE) {
             manager.cancel(UPDATE_ID);
             prefs.edit().remove("ready").apply();
             return;
         }
-        if (!manager.areNotificationsEnabled() || marker.equals(prefs.getString("ready", "")))
-            return;
+        if (notice == Rules.Notice.KEEP || notice == Rules.Notice.ANNOUNCE && !announce) return;
+        if (!manager.areNotificationsEnabled()) return;
+        String marker = String.join("", waiting);
+        if (notice == Rules.Notice.CORRECT) {
+            boolean shown = false;
+            for (android.service.notification.StatusBarNotification posted : manager.getActiveNotifications())
+                shown |= posted.getId() == UPDATE_ID;
+            // A notification that was dismissed stays dismissed.
+            if (!shown) {
+                prefs.edit().putString("ready", marker).apply();
+                return;
+            }
+        }
         PendingIntent action = PendingIntent.getActivity(
-            this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
-        Notification.Builder notification = new Notification.Builder(this, CHANNEL)
+            context, 0, new Intent(context, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
+        Notification.Builder notification = new Notification.Builder(context, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
             .setContentIntent(action)
+            .setOnlyAlertOnce(notice == Rules.Notice.CORRECT)
             .setAutoCancel(true);
         if (pending.size() == 1) {
-            notification.setContentTitle(UpdateChannel.PRIVATE ? getApplicationInfo().loadLabel(getPackageManager())
+            notification.setContentTitle(UpdateChannel.PRIVATE ? context.getApplicationInfo().loadLabel(context.getPackageManager())
                     : MainActivity.PUBLIC_TITLE)
                 .setContentText(pending.get(0).label + " has a new release.");
         } else {

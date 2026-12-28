@@ -1,5 +1,6 @@
 // Check that Auto EQ's computer app exports match the pinned website exporter for Main EQ, Channel Match and both.
-// Set YINYANG_WEBSITE_SITE to a website checkout's site directory to also compare against that source.
+// Set YINYANG_WEBSITE_SITE to a website checkout's site directory to also compare every exported file with that
+// website's own exporter. Its source may be newer than the pinned copy. The files must still be identical.
 import {build} from 'esbuild';
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
@@ -39,7 +40,6 @@ const page=code=>vm.runInContext(code,context);
 let website=null;
 if(process.env.YINYANG_WEBSITE_SITE){
  const site=process.env.YINYANG_WEBSITE_SITE;
- for(const name of Object.keys(pinned))assert.deepEqual(readFileSync(path.join(site,'lib',name)),readFileSync(path.join(exportSite,'lib',name)),name+' differs from '+site);
  const checkout=vm.createContext({});
  vm.runInContext(await exporter(site),checkout);
  website=vm.runInContext('PlatformExports',checkout);
@@ -95,7 +95,9 @@ for(const device of formats)for(const mode of ['main','match','both']){
    assert.equal(file.text,expected.files[0].text,device+' '+mode+' text matches the website');
    assert.equal(file.name+'.'+file.ext,expected.files[0].filename,device+' '+mode+' filename matches the website');
    // Compare serialized values because the two exporters run in separate realms.
-   assert.equal(JSON.stringify([result.headroomDb,result.gainAt1kHz,result.mainPreampDb]),JSON.stringify([expected.headroomDb,expected.gainAt1kHz,expected.mainPreampDb]));
+   assert.equal(JSON.stringify([result.headroomDb,result.mainPreampDb]),JSON.stringify([expected.headroomDb,expected.mainPreampDb]));
+   // Update286 stopped returning the gain at 1 kHz, which the app still shows.
+   if(expected.gainAt1kHz)assert.equal(JSON.stringify(result.gainAt1kHz),JSON.stringify(expected.gainAt1kHz));
  }
  count++;
 }

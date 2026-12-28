@@ -50,7 +50,9 @@ public final class PlusActivity extends AppearanceActivity {
     private PlusDebugCheck reversible;
     private PlusBlindPanel blind;
     private boolean blindBusy, channelSwapBusy;
-    private static final String SWAP_JOURNAL = "channelSwapJournal";
+    private static final String SWAP_JOURNAL = "channelSwapJournal", SWAP_ORIGIN = "channelSwapOrigin", SWAPPED = "channelsSwapped";
+    static final String BY_EAR = "byEar";
+    /** The last filters this app verified on the DAC, a draft the listener chose not to send, and an unfinished write. */
     private static final int BLIND_PAGE=5;
     private int debugTab;
     private static final int IMPORT_SHARED = 11, IMPORT_MATCH = 12, EXPORT = 13;
@@ -80,6 +82,8 @@ public final class PlusActivity extends AppearanceActivity {
     private String syncMessage = "Phone draft · Connect to apply to your 5K Plus.";
     private long queuedRevision;
     private boolean applying, libraryBusy;
+    private boolean eqChecked, checkingEq, eqHeld, graphicEq;
+    private String deviceEq;
     private volatile int sessionEpoch;
     private boolean inputPending;
     private PhoneMediaHandoff phoneMedia;
@@ -100,8 +104,6 @@ public final class PlusActivity extends AppearanceActivity {
 
 
     @Override public void onCreate(Bundle state) {
-        SharedPreferences appearance = getSharedPreferences("appearance", MODE_PRIVATE);
-        if (!appearance.contains("theme")) appearance.edit().putInt("theme", 1).apply();
         super.onCreate(state);
         pairFiles = new PairFiles(this, this::showPairMessage, state);
         graphInputs = new EqGraphInputs(this,getSharedPreferences("eq-response-inputs",MODE_PRIVATE),io,()->render(true));
@@ -109,7 +111,7 @@ public final class PlusActivity extends AppearanceActivity {
         phoneMedia=new PhoneMediaHandoff(this);
         storage = getSharedPreferences("plus-presets-v1", MODE_PRIVATE);
         if(binding()!=null && !binding().lease.equals(storage.getString("editLease","")))
-            storage.edit().remove("pendingRevision").apply();
+            storage.edit().remove(PlusHold.WAITING).remove(PlusHold.VERIFIED).apply();
         log=new ProbeLog(getFilesDir()); reversible=new PlusDebugCheck(this);
         blind=new PlusBlindPanel(this,storage);
         if(loadDraft(storage.getString("draft", ""),true))ensureReloadPoints();
@@ -131,22 +133,26 @@ public final class PlusActivity extends AppearanceActivity {
                 if (connection.status == null) {
                     inputPending=false;powerState=-1;
                     catalogue=null;requestCatalogue=false;sessionEpoch++;blindBusy=false;channelSwapBusy=false;loadingLinkedEq=false; libraryBusy = false; levels = null; queuedRevision = 0; applying = false;
+                    eqChecked=false;checkingEq=false;eqHeld=false;graphicEq=false;deviceEq=null;
                     syncMessage = storage.contains("pendingRevision") ? "Phone draft · Waiting for your 5K Plus." : "Phone draft · Connect to apply to your 5K Plus.";
                 } else {
                     missingShown=false;
 
                     checkFirmwareNotice();
                     readPower();
-                    if(!writable())syncMessage="Live EQ supports Plus firmware 1.0.3 and 1.0.4.";
-                    else if(storage.contains("draft"))syncMessage="Phone draft · Edits sync to your 5K Plus.";
-                    if(blind.active())page=BLIND_PAGE;else if(storage.contains("draft"))syncPending();else firstLinkedEq();
+                    if(!writable())syncMessage=PlusSupport.LIVE_EQ.blocker(connection.status);
+                    if(blind.active())page=BLIND_PAGE;else if(storage.contains("draft"))checkDeviceEq();else firstLinkedEq();
                 }
                 render(true);
             }
             public void levels(PlusLevels next) {
                 levels = next;pairingState();
+                if (!Boolean.valueOf(next.channelsSwapped).equals(draftRouting()) && !swapPending() && !channelSwapBusy) {
+                    if (storage.contains("draft")) checkDeviceEq();
+                    else storage.edit().putBoolean(SWAPPED,next.channelsSwapped).apply();
+                }
                 if (audioPanel != null) {
-                    audioPanel.update(next, writable(), legacySettingsWritable(), connection.batteryEta);
+                    audioPanel.update(next, connection.status, connection.batteryEta);
                     updateChannelSwap();
                 }
                 updateDeviceInfo();
@@ -179,9 +185,7 @@ public final class PlusActivity extends AppearanceActivity {
     }
     private void retryDiscovery(){missingShown=false;connection.retry();}
     private boolean writable() { return PlusApply.supports(connection.status); }
-    private boolean legacySettingsWritable() {
-        return connection.status!=null && "1.0.3".equals(connection.status.firmware);
-    }
+    private boolean supports(PlusSupport operation) { return operation.on(connection.status); }
 
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
@@ -266,7 +270,6 @@ public final class PlusActivity extends AppearanceActivity {
                 view.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
                     insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
             }
-            systemBarInsets(view, view.getPaddingTop(), view.getPaddingBottom(), view.getPaddingLeft(), view.getPaddingRight());
             return insets;
         });
         LinearLayout header=column();
@@ -292,16 +295,16 @@ public final class PlusActivity extends AppearanceActivity {
         body.setPadding(dp(14),dp(6),dp(14),dp(18));
         if (page == 0) {eqBody=body;renderEq(body);}
         if (page == 2) {
-            add(body, text("Connection", 24, INK, true), 6);
+            add(body, text("Device", 24, INK, true), 6);
             renderDevice(body);
         }
 
         if (page == 3) {
-            add(body, text("Audio levels", 24, INK, true), 6);
+            add(body, text("Audio", 24, INK, true), 6);
 
             audioPanel = new PlusAudioPanel(this, this::adjustVolume, this::changeDac, this::changeInput, this::chooseUsbMode, this::askChannelSwap, connection.label.endsWith(" · USB"), connection.address());
             body.addView(audioPanel);
-            audioPanel.update(levels, writable(), legacySettingsWritable(), connection.batteryEta);
+            audioPanel.update(levels, connection.status, connection.batteryEta);
             audioPanel.inputPending(inputPending);
             updateChannelSwap();
         }
@@ -324,7 +327,7 @@ public final class PlusActivity extends AppearanceActivity {
             Intent open=new Intent(this,PlusLab.class).putExtra("autoEq",dest==TUNING);
             int g=mode==PlusPreset.Mode.LAYERED?0:2;
             open.putExtra("main",PlusPreset.file(new PlusPreset.Channel[]{draft[0]},30)).putExtra("mainName",stageNames[g].isEmpty()?name:stageNames[g]);
-            if(mode==PlusPreset.Mode.LAYERED)open.putExtra("match",PlusPreset.file(new PlusPreset.Channel[]{draft[1],draft[2]},20)).putExtra("matchName",stageNames[1].isEmpty()?name:stageNames[1]);
+            if(mode==PlusPreset.Mode.LAYERED)open.putExtra("match",PlusPreset.file(phoneEars(),20)).putExtra("matchName",stageNames[1].isEmpty()?name:stageNames[1]);
             openTab(open,LAB_RESULT); return;
         }
         int next=dest==DIAGNOSTICS ? 4 : dest==HEADPHONES ? 2 : dest==AUDIO ? 3 : 0;
@@ -332,8 +335,9 @@ public final class PlusActivity extends AppearanceActivity {
     }
     @Override public void onBackPressed(){
         if(page==BLIND_PAGE && (blind.active()||blindBusy)){
-            AlertDialog.Builder prompt=new AlertDialog.Builder(this).setTitle("Leave this comparison?")
-                .setMessage("Restore the starting EQ now or leave this round saved for later.")
+            AlertDialog.Builder prompt=new AlertDialog.Builder(this).setTitle(blind.previewing()?"Leave this preview?":"Leave this comparison?")
+                .setMessage(blind.active()?"Your 5K Plus keeps the EQ it is playing now until you restore the one you had. That EQ stays saved on this phone."
+                        :"Your 5K Plus is still busy with this comparison.")
                 .setNegativeButton("Stay",null);
             if(writable() && blind.active() && !blindBusy)
                 prompt.setPositiveButton("Restore & leave",(d,w)->blind.end(()->navigate(EQ)));
@@ -351,11 +355,12 @@ public final class PlusActivity extends AppearanceActivity {
                 !storage.getBoolean("firmwareNotices",true) || officialFirmware.equals(storage.getString("noticed",""))) return;
         storage.edit().putString("noticed",officialFirmware).apply();
         new AlertDialog.Builder(this).setTitle("Firmware "+officialFirmware+" available")
-            .setMessage("Your 5K Plus runs "+installed+". Open Qudelix to install the update.")
+            .setMessage("Your 5K Plus runs "+installed+". Open Qudelix to install the update."
+                    +(PlusSupport.LIVE_EQ.on(officialFirmware)?"":"\n\nThis app has not been checked with "+officialFirmware
+                    +" yet. Live EQ and device presets stay off on that version until an app update supports it."))
             .setPositiveButton("Open Qudelix",(d,w)->openOfficial()).setNegativeButton("Later",null).show();
     }
-    private LinearLayout firmwareCard() {
-        LinearLayout f=column();
+    private void fillFirmware(LinearLayout f) {
         CompanionActions.sectionTitle(f,"Firmware");
         String current=connection.status==null ? "Connect the Plus to read its version." : "Installed on the Plus · "+connection.status.firmware;
         add(f,text(current,15,INK,false),6);
@@ -368,8 +373,13 @@ public final class PlusActivity extends AppearanceActivity {
             storage.edit().putBoolean("firmwareNotices",on).remove("noticed").apply();
             if(on && connection.status!=null) checkFirmwareNotice();
         }); add(f,toggle,6);
+        if(connection.status!=null){
+            String off=PlusSupport.unavailable(connection.status.firmware);
+            add(f,text(writable()?off.isEmpty()?"Every control in this app has been checked on this firmware."
+                    :"Not yet checked on this firmware, so turned off: "+off+"."
+                    :PlusSupport.LIVE_EQ.blocker(connection.status)+" You can still edit and save presets on this phone.",14,MUTED,false),6);
+        }
         add(f,button("Open Qudelix app",false,this::openOfficial),4);
-        return f;
     }
     private void renderDebug(LinearLayout body) {
         add(body,text("Debug",26,INK,true),6);
@@ -454,7 +464,7 @@ public final class PlusActivity extends AppearanceActivity {
             libraryTask((link,packet)->{
                 int base=PlusLibrary.base(g);
                 PlusPreset.Channel[] values=PlusLibrary.decode(g,PlusUsbProtocol.required(PlusUsbProtocol.read(link,base+3),base+3,PlusLibrary.size(g)));
-                String file=PlusPreset.file(values,PlusLibrary.bands(g));
+                String file=PlusPreset.file(g==1 && channelsSwapped()?new PlusPreset.Channel[]{values[1],values[0]}:values,PlusLibrary.bands(g));
                 return () -> writeDocument("Q5K-plus-"+new String[]{"USR","SPK","30-band"}[g]+".txt",file);
             })).show();
     }
@@ -534,7 +544,7 @@ public final class PlusActivity extends AppearanceActivity {
         String title=PairFiles.uniqueTitle(file.title,candidate->storage.contains("preset:"+candidate));
         try {
             String saved=new JSONObject().put("name",title).put("mode",PlusPreset.Mode.LAYERED.name())
-                    .put("usrName",title).put("spkName",title)
+                    .put("usrName",title).put("spkName",title).put(BY_EAR,true)
                     .put("shared",PlusPreset.file(new PlusPreset.Channel[]{main},Math.max(1,main.bands.size())))
                     .put("match",PlusPreset.file(match,Math.max(1,Math.max(match[0].bands.size(),match[1].bands.size()))))
                     .toString();
@@ -551,7 +561,7 @@ public final class PlusActivity extends AppearanceActivity {
             PlusPreset.Channel main=mainFor(PlusPreset.Mode.LAYERED);
             PlusPreset.playbackBanks(PlusPreset.Mode.LAYERED,main,draft[1],draft[2]);
             String mainText=PlusPreset.file(new PlusPreset.Channel[]{main},Math.max(1,main.bands.size()));
-            String matchText=PlusPreset.file(new PlusPreset.Channel[]{draft[1],draft[2]},
+            String matchText=PlusPreset.file(phoneEars(),
                     Math.max(1,Math.max(draft[1].bands.size(),draft[2].bands.size())));
             pairFiles.write(new PairFiles.Pair(name,mainText,matchText));
         } catch(IllegalArgumentException incompatible) {
@@ -641,10 +651,15 @@ public final class PlusActivity extends AppearanceActivity {
         });
     }
 
-    private void firstLinkedEq(){
-        if(loadingLinkedEq || blind.active() || blindBusy || !writable() || storage.contains("draft"))return;
+    private void firstLinkedEq(){loadLinkedEq(false);}
+
+    /** With replace, the phone draft makes way for the EQ on the DAC and stays reachable through Undo. */
+    private void loadLinkedEq(boolean replace){
+        if(loadingLinkedEq || blind.active() || blindBusy || !writable() || (!replace && storage.contains("draft")))return;
+        if(replace && (graphicEq || applying || libraryBusy || swapPending() || channelSwapBusy || reversible.pending()))return;
         loadingLinkedEq=true;int epoch=sessionEpoch;
-        connection.enqueue((link,state)->{
+        long shown=storage.getLong("editRevision",0);
+        if(!connection.enqueue((link,state)->{
             try{
                 int g=state.mode==PlusPreset.Mode.SHARED?2:0;
                 int shared=PlusLibrary.base(g)+3,match=PlusLibrary.base(1)+3;
@@ -653,20 +668,34 @@ public final class PlusActivity extends AppearanceActivity {
                 String matchTitle=PlusLibrary.activeName(link,1,PlusUsbProtocol.required(blocks,PlusLibrary.base(1),4));
                 PlusPreset.Channel main=PlusLibrary.decode(g,PlusUsbProtocol.required(blocks,shared,PlusLibrary.size(g)))[0];
                 PlusPreset.Channel[] ears=PlusLibrary.decode(1,PlusUsbProtocol.required(blocks,match,PlusLibrary.size(1)));
+                java.util.Map<Integer,byte[]> live=new PlusApply(link,state).read(PlusApply.WORKING);
+                int layout=(live.get(0x80)[0]&255)>>>4;
+                if(layout!=(g==2?1:0))throw new IOException("The EQ mode changed. Try again.");
                 runOnUiThread(()->{
                     if(isDestroyed() || epoch!=sessionEpoch || !binding().active(this))return;
                     loadingLinkedEq=false;
-                    if(storage.contains("draft"))return;
-                    mode=state.mode;draft=new PlusPreset.Channel[]{main,ears[0],ears[1]};
+                    if(replace?storage.getLong("editRevision",0)!=shown:storage.contains("draft")){render(true);return;}
+                    PlusPreset.Mode wanted=g==2?PlusPreset.Mode.SHARED:PlusPreset.Mode.LAYERED;
+                    java.util.Map<String,String> before=wholeDraft();
+                    if(replace)switchMode(wanted);else mode=wanted;
+                    draft=new PlusPreset.Channel[]{main,ears[0],ears[1]};
                     stageNames[g]=mainTitle;stageNames[1]=matchTitle;
-                    rememberPreset();ensureReloadPoints();storage.edit().putString("draft",draftJson()).apply();
-                    syncText("Active EQ read from linked 5K Plus.");render(true);
+                    if(replace)name="";
+                    SharedPreferences.Editor change=storage.edit();
+                    replacedDraft(before,change,g,1);
+                    change.putString("draft",draftJson()).remove(PlusHold.WAITING).apply();
+                    ensureReloadPoints();
+                    settleDeviceEq(live);
+                    if(replace)toast("Editing the EQ on your 5K Plus. Undo brings back your phone draft.");
+                    render(true);
                 });
             }catch(IOException e){runOnUiThread(()->{
                 if(isDestroyed() || epoch!=sessionEpoch)return;
-                loadingLinkedEq=false;initialEqMessage="Could not read the linked device’s active EQ. "+e.getMessage();render(true);
+                loadingLinkedEq=false;initialEqMessage="Could not read the linked device’s active EQ. "+e.getMessage();
+                if(replace)toast(initialEqMessage);
+                render(true);
             });}
-        });
+        }))loadingLinkedEq=false;
     }
     private void renderEq(LinearLayout body) {
         syncLabel=null;
@@ -674,7 +703,7 @@ public final class PlusActivity extends AppearanceActivity {
         if(!storage.contains("draft")){
             eqStages.hide();
             add(body,text(loadingLinkedEq?"Reading active EQ from your linked 5K Plus…":
-                    connection.status!=null && !writable()?"Live EQ supports Plus firmware 1.0.3 and 1.0.4.":initialEqMessage,15,INK,false),8);
+                    connection.status!=null && !writable()?PlusSupport.LIVE_EQ.blocker(connection.status):initialEqMessage,15,INK,false),8);
             if(writable() && !loadingLinkedEq)add(body,button("Read active EQ",false,()->{firstLinkedEq();render(true);}),8);
             add(body,button("Import paired EQ",false,pairFiles::pick),8);
             if(presetsOpen)renderPresetPicker(body);
@@ -709,7 +738,8 @@ public final class PlusActivity extends AppearanceActivity {
             modeButton.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
             modeButton.setMinHeight(dp(48));
             modeButton.setEnabled(!libraryBusy && !applying && !blindBusy);
-            body.addView(modeButton,-1,-2);
+            add(body,modeButton,6);
+            ((LinearLayout.LayoutParams)modeButton.getLayoutParams()).bottomMargin=dp(8);
         }
         CompanionEditor.presetActions(body,false,ready,this::togglePresetPicker,
                 "Save to 5K Plus",writable(),()->nameDevicePreset(saveGroup),true,()->saveNamed(saveGroup));
@@ -805,7 +835,7 @@ public final class PlusActivity extends AppearanceActivity {
             .setItems(new String[]{"Editable filter file","Qudelix device bank file"},(d,i)->{
                 if(i==1){exportBank(match);return;}
                 writeDocument(match?"Q5K-plus-channel-match.txt":"Q5K-plus-PEQ.txt",
-                    PlusPreset.file(match?new PlusPreset.Channel[]{draft[1],draft[2]}:new PlusPreset.Channel[]{draft[0]},match?20:30));
+                    PlusPreset.file(match?phoneEars():new PlusPreset.Channel[]{draft[0]},match?20:30));
             }).setNegativeButton("Cancel",null).show();
     }
     private void togglePresetPicker(){
@@ -937,14 +967,18 @@ public final class PlusActivity extends AppearanceActivity {
     private void openPhonePreset(String saved){
         if(libraryBusy || applying || blind.active() || blindBusy || swapPending())return;
         String serialized=storage.getString("preset:"+saved,"");
+        try{serialized=forDevice(new JSONObject(serialized),channelsSwapped()).toString();}catch(JSONException unreadable){serialized="";}
+        java.util.Map<String,String> before=wholeDraft();
         if(loadDraft(serialized)){
             name=saved;
             try {
                 int stage=new JSONObject(serialized).optInt("phoneTitleStage",PlusLibrary.PAIR);
                 if(stage>=0 && stage<=PlusLibrary.PAIR)renameDraft(stage,saved);
             }catch(JSONException ignored){}
-            rememberPreset();loadTogether=false;pairFirst=-1;presetsOpen=false;saveDraft();render(false);
-        }
+            SharedPreferences.Editor change=storage.edit();
+            replacedDraft(before,change,mode==PlusPreset.Mode.SHARED?new int[]{2}:new int[]{0,1});
+            loadTogether=false;pairFirst=-1;presetsOpen=false;saveDraft(false,change);render(false);
+        }else showError("“"+saved+"” could not be opened. It is still saved on this phone.");
     }
 
     private void manageDeviceSlot(int group,int slot){
@@ -1011,11 +1045,13 @@ public final class PlusActivity extends AppearanceActivity {
                         if(remove && storage.getInt("defaultSlot:"+group,-1)==slot)
                             storage.edit().putInt("defaultSlot:"+group,destination).apply();
                         if(updatedWorking && title.equals(stageNames[group]) && (group==2)==(mode==PlusPreset.Mode.SHARED)){
+                            java.util.Map<String,String> before=wholeDraft();
                             if(group==1){draft[1]=result[1][0];draft[2]=result[1][1];}
                             else draft[0]=result[group][0];
                             stageNames[group]=remove?"Flat":title;
-                            rememberStages(group);
-                            storage.edit().putString("draft",draftJson()).apply();
+                            SharedPreferences.Editor change=storage.edit();
+                            replacedDraft(before,change,group);
+                            change.putString("draft",draftJson()).apply();
                         }
                         syncText(destination>=0?"Preset moved to slot "+(destination+1)+".":remove?"Slot cleared.":"Slot reset to Flat.");
                     };
@@ -1035,13 +1071,13 @@ public final class PlusActivity extends AppearanceActivity {
     private TextView pairingDetail;
     private void pairingState(){
         if(pairingButton==null)return;
-        boolean available=legacySettingsWritable() && levels!=null && levels.hasPairingStatus;
+        boolean available=supports(PlusSupport.PAIRING) && levels!=null && levels.hasPairingStatus;
         pairingButton.setEnabled(available);
         if (!available) {
             pairingButton.setText("Turn off automatic pairing");
-            if (pairingDetail != null) pairingDetail.setText(legacySettingsWritable()
+            if (pairingDetail != null) pairingDetail.setText(supports(PlusSupport.PAIRING)
                     ? "Reading Bluetooth pairing status from your 5K Plus…"
-                    : "Pairing control requires 5K Plus firmware 1.0.3.");
+                    : PlusSupport.PAIRING.blocker(connection.status));
             return;
         }
         boolean automatic = levels.automaticPairing;
@@ -1058,7 +1094,7 @@ public final class PlusActivity extends AppearanceActivity {
                 + " Previously paired devices can still reconnect.");
     }
     private void changePairing(){
-        if(!legacySettingsWritable() || levels==null || !levels.hasPairingStatus)return;
+        if(!supports(PlusSupport.PAIRING) || levels==null || !levels.hasPairingStatus)return;
         boolean enable=!levels.automaticPairing && !levels.pairing;
         if(connection.enqueue((link,state)->{
             try{PlusUsbProtocol.automaticPairing(link,state.packetSize,enable);}
@@ -1075,7 +1111,7 @@ public final class PlusActivity extends AppearanceActivity {
     }
 
     private void renderDevice(LinearLayout body) {
-        LinearLayout status = column();
+        LinearLayout status = LabStyle.card(this, body);
         add(status, text(connection.label, 15, INK, true), 8);
         bluetoothAudioStatus=text("",14,MUTED,false);
         add(status,bluetoothAudioStatus,4);
@@ -1094,19 +1130,15 @@ public final class PlusActivity extends AppearanceActivity {
         if (connection.status != null) {
             pairingButton=button("Turn off automatic pairing",false,this::changePairing);
             add(status,pairingButton,6);pairingState();
-            pairingDetail=text(legacySettingsWritable()?"Reading Bluetooth pairing status…":"Pairing control is unavailable for this firmware.",14,MUTED,false);
+            pairingDetail=text("",14,MUTED,false);
             add(status,pairingDetail,4);pairingState();
             CompanionActions.sectionTitle(status,"Device status");
             deviceInfo = text("",15,INK,false);
             add(status,deviceInfo,8); updateDeviceInfo();
 
         }
-        add(body, status, 0);
         addButtonLayoutPreview(body, true);
-        LabStyle.divider(this,body);
-
-        add(body,firmwareCard(),0);
-
+        fillFirmware(LabStyle.card(this, body));
     }
 
     private void updateDeviceInfo() {
@@ -1125,7 +1157,7 @@ public final class PlusActivity extends AppearanceActivity {
     private void libraryTask(String message,HardwareTask task) {
         if(swapPending() || channelSwapBusy){toast("Finish the channel swap in Audio first.");return;}
         if(blind.active() || blindBusy){toast("End and restore the comparison first.");return;}
-        if (!writable()) { toast(connection.status == null ? "Connect your 5K Plus." : "Live EQ supports Plus firmware 1.0.3 and 1.0.4."); return; }
+        if (!writable()) { toast(PlusSupport.LIVE_EQ.blocker(connection.status)); return; }
         if (libraryBusy || applying) { toast("Wait for the current device operation to finish."); return; }
         int epoch=sessionEpoch;
         libraryBusy=true;
@@ -1140,11 +1172,17 @@ public final class PlusActivity extends AppearanceActivity {
             catch(IOException | IllegalArgumentException e) { result=() -> showError(e.getMessage()); }
             final Runnable done=result;
             int[] power=readPower(link);
+            java.util.Map<Integer,byte[]> read=null;
+            try{read=new PlusApply(link,state).read(PlusApply.WORKING);}
+            catch(IOException unread){/* The next sync checks again before writing. */}
+            final java.util.Map<Integer,byte[]> live=read;
             runOnUiThread(() -> {
                 if (isDestroyed() || epoch!=sessionEpoch || connection.status==null) return;
                 libraryBusy=false;
                 boolean changed=updatePower(power);
                 done.run();
+                if(live==null)eqChecked=false;
+                else if(storage.contains("draft"))settleDeviceEq(live);
                 if(changed || page==0)render(true);
                 syncPending();
             });
@@ -1161,16 +1199,19 @@ public final class PlusActivity extends AppearanceActivity {
             libraryTask((link,packet)-> {
                 PlusPreset.Channel[][] banks=PlusLibrary.load(link,packet,choice,selected);
                 return () -> {
+                    java.util.Map<String,String> before=wholeDraft();
                     String mapping = choice==PlusLibrary.PAIR ? storage.getString(PlusLibrary.pairKey(banks),"") : "";
                     switchMode(choice==2 ? PlusPreset.Mode.SHARED : PlusPreset.Mode.LAYERED);
                     if (choice==2) draft[0]=banks[2][0];
                     else { draft[0]=banks[0][0]; draft[1]=banks[1][0]; draft[2]=banks[1][1]; }
                     if (!mapping.isEmpty()) loadDraft(mapping);
-                    rememberStages(PlusLibrary.groups(choice));
                     for(int g:PlusLibrary.groups(choice)) stageNames[g]=library.title(g,selected[g]);
                     if(mapping.isEmpty())name=choice==PlusLibrary.PAIR?stageNames[0]:"";
                     pairFirst=-1;loadTogether=false;presetsOpen=false; currentBank=choice==1 ? 1 : 0; page=0;
-                    storage.edit().putString("draft",draftJson()).remove("pendingRevision").apply();
+                    SharedPreferences.Editor change=storage.edit();
+                    boolean canUndo=replacedDraft(before,change,PlusLibrary.groups(choice));
+                    change.putString("draft",draftJson()).remove(PlusHold.WAITING).apply();
+                    if(canUndo)toast("Loaded. Undo brings back your earlier draft.");
                     syncText("Loaded from the 5K Plus."); render(false);
                 };
             });
@@ -1184,7 +1225,7 @@ public final class PlusActivity extends AppearanceActivity {
     }
     private void saveDevicePreset(int group){
         if(group==PlusLibrary.PAIR){saveDevicePreset(group,-1,null);return;}
-        if(!writable()){toast("Device preset slots support 5K Plus firmware 1.0.3 and 1.0.4.");return;}
+        if(!writable()){toast(PlusSupport.PRESET_SLOTS.blocker(connection.status));return;}
         libraryTask((link,packet)->{
             PlusLibrary listed=PlusLibrary.read(link);
             int tag=PlusLibrary.base(group);
@@ -1211,7 +1252,7 @@ public final class PlusActivity extends AppearanceActivity {
 
     private void saveDevicePreset(int group,int target,String previousName) {
         if(reversible.pending()){toast("Finish the EQ restoration check in Debug first.");return;}
-        if (!writable()) { toast("Device preset slots support 5K Plus firmware 1.0.3 and 1.0.4."); return; }
+        if (!writable()) { toast(PlusSupport.PRESET_SLOTS.blocker(connection.status)); return; }
         if (group==0 && draft[0].bands.size()>10) {
             showError("This USR bank holds 10 physical filters. Save a USR + SPK pair to retain the shared overflow, or save a 30-band EQ."); return;
         }
@@ -1234,20 +1275,21 @@ public final class PlusActivity extends AppearanceActivity {
         d.setOnShowListener(ignored -> d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String title=field.getText().toString().trim();
             if(title.isEmpty() || title.getBytes(StandardCharsets.UTF_8).length>32) { field.setError("Use 1–32 UTF-8 bytes."); return; }
-            if(!writable()){toast("Reconnect to a 5K Plus with firmware 1.0.3 or 1.0.4.");return;}
+            if(!writable()){toast(PlusSupport.PRESET_SLOTS.blocker(connection.status));return;}
             d.dismiss(); libraryTask((link,packet)-> {
                 int slot=PlusLibrary.save(link,packet,group,title,banks,target,previousName);
                 PlusPreset.Channel[][] physical=PlusLibrary.current(link,group);
                 return () -> { catalogue=null;requestCatalogue=false;pairFirst=-1;loadTogether=false;
+                    java.util.Map<String,String> before=wholeDraft();
                     switchMode(group==2 ? PlusPreset.Mode.SHARED : PlusPreset.Mode.LAYERED);
                     if(group==2) draft[0]=physical[2][0];
                     else if(group!=PlusLibrary.PAIR) { draft[0]=physical[0][0]; draft[1]=physical[1][0]; draft[2]=physical[1][1]; }
                     currentBank=group==1 ? 1 : 0;
-                    rememberStages(PlusLibrary.groups(group));
                     for (int g:PlusLibrary.groups(group)) stageNames[g]=title;
                     if(group==PlusLibrary.PAIR)name=title;
                     String serialized=draftJson();
                     SharedPreferences.Editor save=storage.edit().putString("draft",serialized);
+                    replacedDraft(before,save,PlusLibrary.groups(group));
                     if(group==PlusLibrary.PAIR)save.putString(PlusLibrary.pairKey(banks),serialized);
                     save.apply();
                     toast("Verified "+what+" in slot "+(slot+1)+"."); render(false);
@@ -1272,12 +1314,61 @@ public final class PlusActivity extends AppearanceActivity {
     }
 
     private void rememberStages(int... groups){
-        android.content.SharedPreferences.Editor change=storage.edit();
+        SharedPreferences.Editor change=storage.edit();
+        PlusHistory history=history();
         for(int g:groups){
-            change.remove("undo:"+g).remove("redo:"+g);
+            history.forget(g);
             change.putString("reload:"+g,stageText(g));
         }
+        saveHistory(change,history);
         change.apply();
+    }
+    private SharedPreferences workbench(){return getSharedPreferences("peq-workbench",MODE_PRIVATE);}
+    /** Everything that one Undo of a load returns. */
+    private java.util.Map<String,String> wholeDraft(){
+        java.util.Map<String,String> saved=new java.util.LinkedHashMap<>();
+        try{
+            JSONObject data=new JSONObject(draftJson());
+            for(java.util.Iterator<String> keys=data.keys();keys.hasNext();){String key=keys.next();saved.put(key,data.getString(key));}
+        }catch(JSONException error){throw new IllegalStateException(error);}
+        for(int g=0;g<PlusHistory.STAGES;g++)saved.put("reload:"+g,storage.getString("reload:"+g,""));
+        saved.put("tuningId",workbench().getString("receivedTuningId",""));
+        if(eqHeld || storage.getBoolean(PlusHold.KEPT,false))saved.put("held","1");
+        return saved;
+    }
+    /** Call after replacing the draft and its names. Returns true when one Undo brings the earlier draft back. */
+    private boolean replacedDraft(java.util.Map<String,String> before,SharedPreferences.Editor change,int... loaded){
+        PlusHistory history=history();
+        int[] stages=storage.contains("draft")?PlusHistory.affected(before,wholeDraft(),loaded):new int[0];
+        history.replaced(before,stages);
+        saveHistory(change,history);
+        for(int g:loaded)change.putString("reload:"+g,stageText(g));
+        return stages.length>0;
+    }
+    private void restoreDraft(java.util.Map<String,String> saved,PlusHistory history){
+        SharedPreferences.Editor change=storage.edit();
+        saveHistory(change,history);
+        for(int g=0;g<PlusHistory.STAGES;g++)change.putString("reload:"+g,saved.getOrDefault("reload:"+g,""));
+        workbench().edit().putString("receivedTuningId",saved.getOrDefault("tuningId","")).apply();
+        editHandler.removeCallbacks(flushEdit);
+        synchronized(storage){
+            PlusHold hold=new PlusHold(storage.getAll());
+            // A draft that was waiting for the listener's choice returns the same way.
+            save(change,saved.containsKey("held")?hold.received(draftJson()):hold.edited(draftJson(),binding().lease));
+            change.apply();
+        }
+        syncText("Phone draft · Connect to apply to your 5K Plus.");
+        recheckDeviceEq();
+        if(!checkingEq)syncPending();
+    }
+    private static void save(SharedPreferences.Editor edit,java.util.Map<String,Object> change){
+        for(java.util.Map.Entry<String,Object> entry:change.entrySet()){
+            Object value=entry.getValue();
+            if(value==null)edit.remove(entry.getKey());
+            else if(value instanceof Boolean)edit.putBoolean(entry.getKey(),(Boolean)value);
+            else if(value instanceof Long)edit.putLong(entry.getKey(),(Long)value);
+            else edit.putString(entry.getKey(),value.toString());
+        }
     }
     private void rememberPreset(){if(mode==PlusPreset.Mode.SHARED)rememberStages(2);else rememberStages(0,1);}
     private PlusPreset.Channel mainFor(PlusPreset.Mode layout){
@@ -1306,6 +1397,7 @@ public final class PlusActivity extends AppearanceActivity {
             String key="reload:"+g;
             if(!storage.getString(key,"").isEmpty())continue;
             String original=editSteps("undo:"+g).optString(0,"");
+            if(PlusHistory.isLoad(original))original="";
             edit.putString(key,original.isEmpty()?stageText(g):original);
         }
         edit.apply();
@@ -1383,11 +1475,37 @@ public final class PlusActivity extends AppearanceActivity {
         try {return new org.json.JSONArray(storage.getString(key,"[]"));}
         catch(JSONException malformed){return new org.json.JSONArray();}
     }
-    private void pushStep(SharedPreferences.Editor change,String key,String stageText) {
-        org.json.JSONArray steps=editSteps(key);
-        if(steps.length()>=40)steps.remove(0);
-        steps.put(stageText);
-        change.putString(key,steps.toString());
+    private static final String LOADS="draftLoads";
+    private PlusHistory history() {
+        PlusHistory history=new PlusHistory();
+        for(int g=0;g<PlusHistory.STAGES;g++){
+            org.json.JSONArray back=editSteps("undo:"+g), forward=editSteps("redo:"+g);
+            for(int i=0;i<back.length();i++)history.undo.get(g).add(back.optString(i,""));
+            for(int i=0;i<forward.length();i++)history.redo.get(g).add(forward.optString(i,""));
+        }
+        try{
+            org.json.JSONArray loads=new org.json.JSONArray(storage.getString(LOADS,"[]"));
+            for(int i=0;i<loads.length();i++){
+                JSONObject entry=loads.getJSONObject(i), saved=entry.getJSONObject("draft");
+                java.util.Map<String,String> draft=new java.util.LinkedHashMap<>();
+                for(java.util.Iterator<String> keys=saved.keys();keys.hasNext();){String key=keys.next();draft.put(key,saved.getString(key));}
+                history.loads.put(Long.toString(entry.getLong("id")),draft);
+            }
+        }catch(JSONException malformed){/* Steps without their draft are dropped below. */}
+        history.prune();
+        return history;
+    }
+    private static void saveHistory(SharedPreferences.Editor change,PlusHistory history) {
+        for(int g=0;g<PlusHistory.STAGES;g++){
+            change.putString("undo:"+g,new org.json.JSONArray(history.undo.get(g)).toString());
+            change.putString("redo:"+g,new org.json.JSONArray(history.redo.get(g)).toString());
+        }
+        try{
+            org.json.JSONArray loads=new org.json.JSONArray();
+            for(java.util.Map.Entry<String,java.util.Map<String,String>> load:history.loads.entrySet())
+                loads.put(new JSONObject().put("id",Long.parseLong(load.getKey())).put("draft",new JSONObject(load.getValue())));
+            change.putString(LOADS,loads.toString());
+        }catch(JSONException error){throw new IllegalStateException(error);}
     }
     private String stageText(int stage) {
         return PlusPreset.file(stage==1?new PlusPreset.Channel[]{draft[1],draft[2]}:
@@ -1407,8 +1525,9 @@ public final class PlusActivity extends AppearanceActivity {
             String previous=before.optString(stage==1?"match":"shared");
             if(!previous.isEmpty() && !previous.equals(stageText(stage))){
                 if(storage.getString("reload:"+stage,"").isEmpty())change.putString("reload:"+stage,previous);
-                pushStep(change,"undo:"+stage,previous);
-                change.remove("redo:"+stage);
+                PlusHistory history=history();
+                history.edited(stage,previous);
+                saveHistory(change,history);
             }
         } catch(JSONException malformed){change.remove("undo:"+stage).remove("redo:"+stage);}
         saveDraft(typing,change);
@@ -1417,30 +1536,38 @@ public final class PlusActivity extends AppearanceActivity {
     private void moveEdit(boolean undo){
         if(libraryBusy || blind.active() || blindBusy)return;
         int stage=editStage();
-        String from=(undo?"undo:":"redo:")+stage;
-        org.json.JSONArray steps=editSteps(from);
-        if(steps.length()==0)return;
+        PlusHistory history=history();
+        PlusHistory.Step step=history.next(undo,stage);
+        if(step==null)return;
+        java.util.Map<String,String> current=wholeDraft();
+        String filters=stageText(stage);
         try {
-            PlusPreset.Channel[] recovered=PlusPreset.parse(steps.getString(steps.length()-1),stage==1,stage==1?20:30);
+            if(step.draft!=null){
+                int shown=currentBank;
+                if(!loadDraft(new JSONObject(step.draft).toString(),true)){showError("The earlier draft could not be read.");return;}
+                currentBank=mode==PlusPreset.Mode.LAYERED?shown:0;
+                history.moved(undo,stage,filters,current);
+                restoreDraft(step.draft,history);
+                render(true);
+                return;
+            }
+            PlusPreset.Channel[] recovered=PlusPreset.parse(step.filters,stage==1,stage==1?20:30);
             PlusPreset.Channel[] next=draft.clone();
             if(stage==1){next[1]=recovered[0];next[2]=recovered[1];}else next[0]=recovered[0];
             PlusPreset.playbackBanks(mode,next[0],next[1],next[2]);
             SharedPreferences.Editor change=storage.edit();
-            pushStep(change,(undo?"redo:":"undo:")+stage,stageText(stage));
-            steps.remove(steps.length()-1);
-            change.putString(from,steps.toString());
+            history.moved(undo,stage,filters,current);
+            saveHistory(change,history);
             draft=next;
             saveDraft(false,change);
             render(true);
-        }catch(IllegalArgumentException | JSONException problem){showError(problem.getMessage());}
+        }catch(IllegalArgumentException problem){showError(problem.getMessage());}
     }
     private void saveDraft(){saveDraft(false,storage.edit());}
     private void saveDraft(boolean typing,SharedPreferences.Editor change) {
         synchronized (storage) {
-            long revision = storage.getLong("editRevision", 0) + 1;
-            change.putString("draft", draftJson()).putString("editLease",binding().lease)
-                .putLong("editRevision", revision).putLong("pendingRevision",revision)
-                .putLong("confirmedLiveRevision",revision).apply();
+            save(change,new PlusHold(storage.getAll()).edited(draftJson(),binding().lease));
+            change.apply();
         }
         editHandler.removeCallbacks(flushEdit);
         if(typing && writable()){
@@ -1472,7 +1599,7 @@ public final class PlusActivity extends AppearanceActivity {
         name=entered;renameDraft(group,entered);rememberPreset();
         String serialized = draftJson();
         try{
-            String entry=new JSONObject(serialized).put("phoneTitleStage",group).toString();
+            String entry=forPhone(new JSONObject(serialized),draftRouting()).put("phoneTitleStage",group).toString();
             storage.edit().putString("preset:" + name,entry).putString("draft",serialized).apply();
         }catch(JSONException error){throw new IllegalStateException(error);}
         prompt.dismiss();
@@ -1488,7 +1615,7 @@ public final class PlusActivity extends AppearanceActivity {
     private void exportBank(boolean matching) {
         try {
             PlusPreset.Banks plan = PlusPreset.playbackBanks(mode, draft[0], draft[1], draft[2]);
-            PlusPreset.Channel[] channels = matching ? plan.match : new PlusPreset.Channel[]{plan.user};
+            PlusPreset.Channel[] channels = matching ? channelsSwapped() ? new PlusPreset.Channel[]{plan.match[1],plan.match[0]} : plan.match : new PlusPreset.Channel[]{plan.user};
             int slots = matching ? 20 : mode == PlusPreset.Mode.LAYERED ? 10 : 30;
             awaitingExport = PlusPreset.file(channels, slots);
             String bank = matching ? "spk" : mode == PlusPreset.Mode.LAYERED ? "usr" : "b30";
@@ -1535,30 +1662,43 @@ public final class PlusActivity extends AppearanceActivity {
                 String match=data.getStringExtra("matchText");
                 PlusPreset.Channel[] next=draft.clone();
                 boolean generated=data.getBooleanExtra("generated",false);
+                java.util.Map<String,String> before=wholeDraft();
                 PlusPreset.Mode layout=match!=null && !match.isEmpty()?PlusPreset.Mode.LAYERED
                     :generated?PlusPreset.Mode.SHARED:mode;
                 next[0]=mainFor(layout);
                 if(match!=null && !match.isEmpty()){
-                    PlusPreset.Channel[] ears=PlusPreset.parse(match,true,20);next[1]=ears[0];next[2]=ears[1];
+                    PlusPreset.Channel[] ears=PlusPreset.parse(PlusHistory.onEars(match,channelsSwapped()),true,20);next[1]=ears[0];next[2]=ears[1];
                 }
                 if(!tuning.isEmpty())next[0]=PlusPreset.parse(tuning,false,30)[0];
                 PlusPreset.playbackBanks(layout,next[0],next[1],next[2]);
                 switchMode(layout);draft=next;
-                if(!tuning.isEmpty())rememberStages(mode==PlusPreset.Mode.SHARED?2:0);
-                if(match!=null && !match.isEmpty())rememberStages(1);
                 String title=data.getStringExtra("tuningName");
                 name=title==null || title.trim().isEmpty()?"Library EQ":title;
                 if(!tuning.isEmpty())stageNames[mode==PlusPreset.Mode.SHARED?2:0]=name;
                 if(match!=null && !match.isEmpty())stageNames[1]=name;
                 currentBank=tuning.isEmpty()?1:0;page=0;pairedPage=false;
                 graphInputs.useFit(data.getStringExtra("graphInputs"));
-                storage.edit().putString("draft",draftJson()).remove("pendingRevision").apply();
+                int main=mode==PlusPreset.Mode.SHARED?2:0;
+                boolean paired=match!=null && !match.isEmpty();
+                SharedPreferences.Editor change=storage.edit();
+                replacedDraft(before,change,tuning.isEmpty()?paired?new int[]{1}:new int[0]:paired?new int[]{main,1}:new int[]{main});
+                // Held in the same commit: rotating or closing the app is not an answer to the question below.
+                save(change,new PlusHold(storage.getAll()).received(draftJson()));
+                change.apply();
+                boolean[] sending={false};
                 String id=data.getStringExtra("tuningId");
-                if(id!=null && !id.isEmpty())getSharedPreferences("peq-workbench",MODE_PRIVATE).edit().putString("receivedTuningId",id).apply();
+                if(id!=null && !id.isEmpty())workbench().edit().putString("receivedTuningId",id).apply();
                 syncText("Library draft loaded."); render(false);
                 applyDraftPrompt=new AlertDialog.Builder(this).setTitle("Apply this draft to the Plus?").setMessage(name)
-                    .setPositiveButton("Use EQ",(d,w)->{if(writable())saveDraft();})
-                    .setNegativeButton("Keep on phone",null).setOnDismissListener(d->applyDraftPrompt=null).show();
+                    .setPositiveButton("Use EQ",(d,w)->{
+                        if(!writable())return;
+                        sending[0]=true;
+                        sendDraft();
+                    })
+                    .setNegativeButton("Keep on phone",null).setOnDismissListener(d->{
+                        applyDraftPrompt=null;
+                        if(!sending[0] && !isDestroyed() && !isChangingConfigurations())recheckDeviceEq();
+                    }).show();
                 applyDraftPrompt.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(writable());
             } catch(IllegalArgumentException e) {showError(e.getMessage());}
             return;
@@ -1584,12 +1724,14 @@ public final class PlusActivity extends AppearanceActivity {
                     PlusPreset.Channel[] imported = PlusPreset.parse(readText(uri), stereo, limit);
                     runOnUiThread(() -> {
                         if (isDestroyed()) return;
-                        if (stereo) { draft[1] = imported[0]; draft[2] = imported[1]; }
+                        java.util.Map<String,String> before=wholeDraft();
+                        if (stereo) { boolean swapped = channelsSwapped(); draft[1] = imported[swapped ? 1 : 0]; draft[2] = imported[swapped ? 0 : 1]; }
                         else draft[0] = imported[0];
-                        rememberStages(stereo?1:mode==PlusPreset.Mode.SHARED?2:0);
+                        SharedPreferences.Editor change=storage.edit();
+                        replacedDraft(before,change,stereo?1:mode==PlusPreset.Mode.SHARED?2:0);
                         currentBank = stereo ? 1 : 0;
                         page = 0;
-                        saveDraft();
+                        saveDraft(false,change);
                         render(false);
                         toast(stereo ? "Left and right match imported." : "Main EQ imported.");
                     });
@@ -1622,17 +1764,101 @@ public final class PlusActivity extends AppearanceActivity {
         else syncLabel.message(message);
     }
 
-    private boolean heldDraft() {
-        if(connection.status==null || !"1.0.4".equals(connection.status.firmware))return false;
-        long revision=storage.getLong("pendingRevision",0);
-        return revision!=0 && revision!=storage.getLong("confirmedLiveRevision",0);
+    /** Compare before sending anything: the filters can have changed in another app or on another phone. */
+    private void checkDeviceEq(){
+        if(checkingEq || connection.status==null || !writable() || !storage.contains("draft"))return;
+        if(blind.active() || blindBusy || swapPending() || channelSwapBusy || reversible.pending() || libraryBusy)return;
+        checkingEq=true;
+        syncText("Checking the EQ on your 5K Plus…");
+        int epoch=sessionEpoch;
+        if(!connection.enqueue((link,state)->{
+            java.util.Map<Integer,byte[]> read=null;
+            boolean routed=false;
+            String problem="";
+            try{
+                PlusApply device=new PlusApply(link,state);
+                routed=PlusChannelSwap.swapped(device.read(PlusChannelSwap.DAC).get(PlusChannelSwap.DAC));
+                read=device.read(PlusApply.WORKING);
+            }catch(IOException error){problem=error.getMessage();}
+            final java.util.Map<Integer,byte[]> live=read;
+            final boolean swapped=routed;
+            final String failure=problem;
+            runOnUiThread(()->{
+                if(isDestroyed() || epoch!=sessionEpoch)return;
+                checkingEq=false;
+                if(live==null){syncText("Couldn’t read the EQ on your 5K Plus. Your phone draft is saved. "+failure);return;}
+                if(!followRouting(live,swapped)){syncText("Your phone draft could not be saved.");return;}
+                settleDeviceEq(live);
+                syncPending();
+                if(page==0)render(true);
+            });
+        }))checkingEq=false;
+    }
+
+    /** Another phone or app may have swapped the outputs. The draft then changes sides too, so each filter stays on its ear. */
+    private boolean followRouting(java.util.Map<Integer,byte[]> live,boolean swapped){
+        Boolean known=draftRouting();
+        if(Boolean.valueOf(swapped).equals(known))return true;
+        PlusPreset.Channel[] previous=draft;
+        SharedPreferences.Editor change=storage.edit().putBoolean(SWAPPED,swapped);
+        if(PlusSync.turned(known,swapped,PlusSync.sameEars(live,mode,draft[0],draft[1],draft[2])))exchangeDraftEars(change);
+        if(change.commit())return true;
+        draft=previous;
+        return false;
+    }
+
+    private void settleDeviceEq(java.util.Map<Integer,byte[]> live){
+        String now=PlusSync.sound(live);
+        PlusSync.Verdict verdict=new PlusHold(storage.getAll()).judge(PlusSync.matches(live,mode,draft[0],draft[1],draft[2]),now);
+        eqChecked=true;
+        deviceEq=now;
+        graphicEq=PlusSync.graphic(live);
+        eqHeld=verdict==PlusSync.Verdict.HOLD;
+        if(verdict==PlusSync.Verdict.MATCHES){
+            SharedPreferences.Editor change=storage.edit();
+            save(change,PlusHold.matched(now,binding().lease));
+            change.apply();
+            queuedRevision=0;
+            syncText("EQ verified on the 5K Plus.");
+        }else if(eqHeld)syncText(heldMessage());
+    }
+
+    private String heldMessage(){
+        return storage.getBoolean(PlusHold.OPEN,false)
+                ?"The last EQ change was interrupted. Your 5K Plus may be playing an incomplete EQ."
+                :graphicEq?"Your 5K Plus is using its graphic EQ, which this app can’t edit. This draft is saved on your phone."
+                :"Your 5K Plus is playing a different EQ. This draft is saved on your phone.";
     }
 
     private void renderHeldDraft(LinearLayout body,boolean ready) {
-        if(!heldDraft())return;
-        Button apply=button("Apply phone draft",false,()->{if(heldDraft() && !reversible.pending())saveDraft();});
-        apply.setEnabled(ready && !applying && writable() && !reversible.pending());
-        add(body,apply,4);
+        if(connection.status==null || !eqHeld)return;
+        boolean available=ready && !applying && !checkingEq && writable() && !reversible.pending();
+        if(pairedPage)add(body,text(heldMessage(),14,INK,false),6);
+        Button apply=button("Apply phone draft",true,this::applyHeldDraft);
+        apply.setEnabled(available);
+        add(body,apply,6);
+        if(graphicEq)return;
+        Button open=button("Edit the EQ on the 5K Plus",false,()->loadLinkedEq(true));
+        open.setEnabled(available && !loadingLinkedEq);
+        add(body,open,6);
+    }
+
+    private void applyHeldDraft(){
+        if(!eqHeld || deviceEq==null || !writable() || applying || libraryBusy || reversible.pending())return;
+        sendDraft();
+        render(true);
+    }
+
+    /** The listener chose the phone draft. While it was held, that includes replacing the EQ read from the DAC. */
+    private void sendDraft(){
+        SharedPreferences.Editor change=storage.edit();
+        synchronized(storage){
+            save(change,new PlusHold(storage.getAll()).chosen(draftJson(),binding().lease,eqHeld?deviceEq:null));
+            change.apply();
+        }
+        eqHeld=false;
+        editHandler.removeCallbacks(flushEdit);
+        syncPending();
     }
 
     private void syncPending() {
@@ -1641,34 +1867,55 @@ public final class PlusActivity extends AppearanceActivity {
         if(blind.active() || blindBusy){syncText("A blind comparison is active.");return;}
         long revision = storage.getLong("pendingRevision", 0);
         if (reversible.pending()) { syncText("Open Debug to finish the EQ restoration check."); return; }
+        if (connection.status != null && eqHeld) { syncText(heldMessage()); return; }
         if (revision == 0 || revision == queuedRevision) return;
         if (connection.status == null) { syncText("Phone draft · Waiting for your 5K Plus."); return; }
-        if (heldDraft()) { syncText("Phone draft · Apply to send the earlier edit to your 5K Plus."); return; }
+        if (!writable()) { syncText(PlusSupport.LIVE_EQ.blocker(connection.status)); return; }
+        if (!eqChecked) { checkDeviceEq(); return; }
         PlusPreset.Mode layout = mode;
         PlusPreset.Banks plan;
         try { plan = PlusPreset.playbackBanks(layout, draft[0], draft[1], draft[2]); }
         catch (IllegalArgumentException error) { syncText(error.getMessage()); return; }
-        if (!writable()) { syncText("Live EQ supports Plus firmware 1.0.3 and 1.0.4."); return; }
         queuedRevision = revision;
         applying = true;
         syncText("Syncing EQ…");
         connection.enqueue((link, state) -> {
             // A replaced edit can be skipped. A started write must finish verification or rollback.
             synchronized (storage) {
-                if (blind.active() || storage.getLong("pendingRevision", 0) != revision) return;
-                storage.edit().remove("pendingRevision").apply();
+                java.util.Map<String,Object> begin=blind.active()?null:new PlusHold(storage.getAll()).begin(revision);
+                if (begin == null) {
+                    runOnUiThread(() -> { if (!isDestroyed() && queuedRevision == revision) { applying=false; queuedRevision=0; eqChecked=false; } });
+                    return;
+                }
+                // On disk before the first write, so a stopped app never presents a partial EQ as settled.
+                SharedPreferences.Editor change=storage.edit();
+                save(change,begin);
+                if (!change.commit()) throw new IOException("Your phone could not save the sync state. Nothing was sent.");
             }
             try {
-                new PlusApply(link, state).apply(layout, plan);
+                String verified=new PlusApply(link, state).apply(layout, plan, storage.getString(PlusHold.VERIFIED,null));
+                SharedPreferences.Editor change=storage.edit();
+                save(change,PlusHold.sent(verified));
+                change.apply();
                 int[] power=readPower(link);
                 runOnUiThread(() -> {
                     if (!isDestroyed() && queuedRevision == revision) {
                         applying=false;
+                        deviceEq=verified;
                         if(updatePower(power) && page==0)render(true);
                         if(storage.getLong("editRevision",0)==revision && connection.status!=null)syncText("EQ verified on the 5K Plus.");
                     }
                 });
+            } catch (PlusSync.Changed outside) {
+                // Nothing was written. Keep the edit and let the listener decide.
+                stopped(revision,outside);
+                runOnUiThread(() -> {
+                    if (isDestroyed()) return;
+                    applying=false;queuedRevision=0;eqChecked=false;
+                    checkDeviceEq();
+                });
             } catch (IOException error) {
+                stopped(revision,error);
                 runOnUiThread(() -> {
                     if (!isDestroyed()) {
                         applying = false; syncText("Sync failed. " + error.getMessage());
@@ -1680,6 +1927,14 @@ public final class PlusActivity extends AppearanceActivity {
         });
     }
 
+    private void stopped(long revision,IOException failure){
+        synchronized(storage){
+            SharedPreferences.Editor change=storage.edit();
+            save(change,new PlusHold(storage.getAll()).stopped(revision,failure));
+            change.apply();
+        }
+    }
+
     void returnToPresets(){
         page=0;presetsOpen=true;render(false);
     }
@@ -1687,7 +1942,7 @@ public final class PlusActivity extends AppearanceActivity {
     void saveAudition(String payload,boolean device){
         returnToPresets();
         try{
-            JSONObject value=new JSONObject(payload);
+            JSONObject value=forDevice(new JSONObject(payload),channelsSwapped());
             boolean layered=PlusPreset.Mode.valueOf(value.getString("mode"))==PlusPreset.Mode.LAYERED;
             PlusPreset.Channel main=PlusPreset.parse(value.getString("shared"),false,30)[0];
             PlusPreset.Channel[] ears=layered?PlusPreset.parse(value.getString("match"),true,20):
@@ -1707,24 +1962,26 @@ public final class PlusActivity extends AppearanceActivity {
                         int slot=PlusLibrary.create(link,packet,group,title,banks);
                         return ()->{
                             catalogue=null;requestCatalogue=false;
+                            java.util.Map<String,String> before=wholeDraft();
                             switchMode(layered?PlusPreset.Mode.LAYERED:PlusPreset.Mode.SHARED);
                             draft=new PlusPreset.Channel[]{main,ears[0],ears[1]};
                             currentBank=0;
                             name=title;
                             for(int bank:PlusLibrary.groups(group))stageNames[bank]=title;
-                            rememberStages(PlusLibrary.groups(group));
                             String serialized=draftJson();
                             SharedPreferences.Editor saved=storage.edit().putString("draft",serialized);
+                            boolean canUndo=replacedDraft(before,saved,PlusLibrary.groups(group));
                             if(layered)saved.putString(PlusLibrary.pairKey(banks),serialized);
                             saved.apply();
-                            toast("Preset verified in slot "+(slot+1)+".");
+                            toast("Preset verified in slot "+(slot+1)+"."+(canUndo?" Undo brings back your earlier draft.":""));
                         };
                     });
                 }else{
                     Runnable save=()->{
                         try{
-                            value.put("name",title).put("phoneTitleStage",layered?PlusLibrary.PAIR:2);
-                            storage.edit().putString("preset:"+title,value.toString()).apply();
+                            JSONObject entry=forPhone(new JSONObject(value.toString()),draftRouting())
+                                    .put("name",title).put("phoneTitleStage",layered?PlusLibrary.PAIR:2);
+                            storage.edit().putString("preset:"+title,entry.toString()).apply();
                             phonePresets=true;presetQuery="";render(true);
                             toast("Preset saved on this phone.");
                         }catch(JSONException error){showError(error.getMessage());}
@@ -1739,18 +1996,19 @@ public final class PlusActivity extends AppearanceActivity {
         }catch(JSONException | IllegalArgumentException error){showError(error.getMessage());}
     }
 
+    String eqBlocker(){return PlusSupport.LIVE_EQ.blocker(connection.status);}
     void refreshBlind(){if(page==BLIND_PAGE && !isDestroyed())render(true);}
     String blindDraft(){return draftJson();}
     void blindFile(int slot){pick(PlusBlindPanel.FIRST_FILE+slot);}
     void blindMessage(String message){blind.notice=message;refreshBlind();}
-    void blindReconnect(){if(connection.status==null)retryDiscovery();else blindMessage("Live comparison supports Plus firmware 1.0.3 and 1.0.4.");}
+    void blindReconnect(){if(connection.status==null)retryDiscovery();else blindMessage(writable()?"5K Plus connected.":PlusSupport.LIVE_EQ.blocker(connection.status));}
     interface BlindJob{String run(PlusApply device,String identity)throws IOException;}
     void blindJob(BlindJob job){blindJob(job,null);}
     void blindJob(BlindJob job,Runnable onSuccess){blindJob(job,onSuccess,null);}
     void blindJob(BlindJob job,Runnable onSuccess,java.util.function.Consumer<Exception> onFailure){
         if(swapPending() || channelSwapBusy){blindMessage("Finish the channel swap in Audio first.");return;}
-        if(!writable()){blindMessage("Connect your linked Plus with firmware 1.0.3 or 1.0.4.");return;}
-        if(blindBusy || libraryBusy || applying || loadingLinkedEq || (!blind.active() && storage.contains("pendingRevision"))){
+        if(!writable()){blindMessage(PlusSupport.LIVE_EQ.blocker(connection.status));return;}
+        if(blindBusy || libraryBusy || applying || loadingLinkedEq || checkingEq || (!blind.active() && !eqHeld && storage.contains("pendingRevision"))){
             blindMessage("Wait for the current EQ operation to finish.");return;
         }
         if(reversible.pending()){blindMessage("Open Debug and finish the saved EQ restoration check first.");return;}
@@ -1774,21 +2032,34 @@ public final class PlusActivity extends AppearanceActivity {
                 blindBusy=false;
                 if(problem!=null && onFailure!=null)onFailure.accept(problem);
                 blindMessage(status);
+                if(!blind.active())recheckDeviceEq();
                 if(problem==null && onSuccess!=null){toast(status);onSuccess.run();}
             });
         })){blindBusy=false;blindMessage("Reconnect the linked Plus to continue.");}
     }
 
+    void recheckDeviceEq(){eqChecked=false;checkDeviceEq();}
+
     private boolean swapPending() { return storage.contains(SWAP_JOURNAL); }
 
     private boolean canSwapChannels() {
-        return legacySettingsWritable() && levels != null && !levels.voice && !applying && !libraryBusy
-                && !blind.active() && !blindBusy && !reversible.pending()
-                && (swapPending() || !storage.contains("pendingRevision"));
+        return swapBlocker() == null;
+    }
+
+    /** Why the swap cannot start, in words for the Audio page. */
+    private String swapBlocker() {
+        String unsupported = PlusSupport.CHANNEL_SWAP.blocker(connection.status);
+        if (unsupported != null) return unsupported;
+        if (levels == null || applying || libraryBusy || checkingEq) return "Wait for the 5K Plus to finish.";
+        if (levels.voice) return "Channel Swap is available after the call.";
+        if (blind.active() || blindBusy) return "End and restore the comparison first.";
+        if (reversible.pending()) return "Open Debug to finish the EQ restoration check.";
+        if (!swapPending() && storage.contains("pendingRevision")) return "Apply your phone draft first.";
+        return null;
     }
 
     private void updateChannelSwap() {
-        if (audioPanel != null) audioPanel.routing(canSwapChannels(),swapPending(),channelSwapBusy,levels);
+        if (audioPanel != null) audioPanel.routing(swapBlocker(),swapPending(),channelSwapBusy,levels);
     }
 
     private void askChannelSwap() {
@@ -1796,7 +2067,9 @@ public final class PlusActivity extends AppearanceActivity {
         boolean shown = levels.channelsSwapped;
         if (swapPending()) { swapChannels(shown); return; }
         new AlertDialog.Builder(this).setTitle(shown ? "Restore normal channels?" : "Swap left and right?")
-                .setMessage("The Plus changes output routing and swaps the active left and right Channel Match filters, including preamps. Main EQ and saved presets stay in place.")
+                .setMessage(levels.status(connection.status).mode == PlusPreset.Mode.SHARED
+                        ? "The 5K Plus changes its output routing. Left and right Channel Match are swapped too, ready for when you leave 30-band EQ. The 30-band EQ and presets stored on the 5K Plus stay as they are."
+                        : "The 5K Plus changes its output routing and swaps left and right Channel Match, including preamps. Main EQ and presets stored on the 5K Plus stay as they are.")
                 .setNegativeButton("Cancel",null).setPositiveButton("Continue",(d,w)->swapChannels(shown)).show();
     }
 
@@ -1818,6 +2091,10 @@ public final class PlusActivity extends AppearanceActivity {
                         if (value == null) return null;
                         try { return java.util.Base64.getDecoder().decode(value); }
                         catch (IllegalArgumentException bad) { throw new IOException("Unreadable channel swap recovery record.",bad); }
+                    }
+                    public byte[] origin() {
+                        try { return java.util.Base64.getDecoder().decode(storage.getString(SWAP_ORIGIN,"")); }
+                        catch (IllegalArgumentException unreadable) { return null; }
                     }
                     public void save(byte[] bytes) throws IOException {
                         if (!storage.edit().putString(SWAP_JOURNAL,java.util.Base64.getEncoder().encodeToString(bytes)).commit())
@@ -1846,44 +2123,97 @@ public final class PlusActivity extends AppearanceActivity {
                 .setMessage(message == null ? "Reconnect your 5K Plus and check its channel routing." : message)
                 .setPositiveButton("Close",null);
         if (swapPending()) problem.setNeutralButton("Keep device settings",(d,w)->new AlertDialog.Builder(this)
-                .setTitle("Keep the routing currently on the 5K Plus?")
-                .setMessage("This clears the interrupted operation. Review your routing and Channel Match before applying another preset.")
+                .setTitle("Keep the settings now on the 5K Plus?")
+                .setMessage("This deletes the copy of your Channel Match filters from before the swap, so the swap can no longer be finished or undone. Left and right may not match the routing. Check both before you listen.")
                 .setNegativeButton("Cancel",null)
-                .setPositiveButton("Keep settings",(confirm,button)->{
-                    if (!storage.edit().remove(SWAP_JOURNAL).remove("pendingRevision").commit()) {
-                        showError("Could not close the channel swap.");
-                        return;
-                    }
-                    updateChannelSwap();
-                }).show());
+                .setPositiveButton("Delete copy and keep",(confirm,button)->keepSwappedSettings()).show());
         problem.show();
+    }
+
+    /** Closes an unfinished swap. The phone draft follows the routing that is really on the DAC. */
+    private void keepSwappedSettings() {
+        if (channelSwapBusy || !swapPending()) return;
+        Boolean before;
+        try { before = PlusChannelSwap.routingBefore(java.util.Base64.getDecoder().decode(storage.getString(SWAP_JOURNAL,""))); }
+        catch (IllegalArgumentException unreadable) { before = null; }
+        final Boolean earlier = before;
+        int epoch = sessionEpoch;
+        channelSwapBusy = true;
+        if (!connection.enqueue((link,state)->{
+            Boolean read = null;
+            try { read = PlusChannelSwap.swapped(new PlusApply(link,state).read(PlusChannelSwap.DAC).get(PlusChannelSwap.DAC)); }
+            catch (IOException unread) { /* Nothing is deleted until the routing is known. */ }
+            final Boolean now = read;
+            runOnUiThread(()->{
+                if (isDestroyed() || epoch != sessionEpoch) return;
+                channelSwapBusy = false;
+                if (now == null) { showError("The routing on your 5K Plus could not be read. The copy is kept."); updateChannelSwap(); return; }
+                SharedPreferences.Editor change = storage.edit().remove(SWAP_JOURNAL).remove(SWAP_ORIGIN);
+                PlusPreset.Channel[] previous = draft;
+                if (earlier != null && !earlier.equals(now)) exchangeDraftEars(change);
+                change.putBoolean(SWAPPED,now);
+                if (!change.commit()) { draft = previous; showError("Could not close the channel swap."); }
+                else recheckDeviceEq();
+                updateChannelSwap();
+            });
+        })) { channelSwapBusy = false; toast("Reconnect your 5K Plus first."); }
+        updateChannelSwap();
+    }
+
+    /**
+     * The draft and the hardware banks are stored by output. Files, generated fits and phone presets are stored by ear,
+     * so Channel Match changes sides on the way in and out while the outputs are swapped.
+     * This is the routing the draft was made for. Null until a 5K Plus has been read once.
+     */
+    private Boolean draftRouting() { return storage.contains(SWAPPED) ? (Boolean) storage.getBoolean(SWAPPED,false) : null; }
+    private boolean channelsSwapped() { return Boolean.TRUE.equals(draftRouting()); }
+    private PlusPreset.Channel[] phoneEars() {
+        return channelsSwapped() ? new PlusPreset.Channel[]{draft[2],draft[1]} : new PlusPreset.Channel[]{draft[1],draft[2]};
+    }
+    /** Without a known routing the preset stays unmarked, so it opens exactly as it was saved. */
+    static JSONObject forPhone(JSONObject preset,Boolean swapped) throws JSONException {
+        if (swapped == null) { preset.remove(BY_EAR); return preset; }
+        return preset.put("match",PlusHistory.onEars(preset.optString("match"),swapped)).put(BY_EAR,true);
+    }
+    /** Presets saved before this mark existed may be in either order, so they open as they always did. */
+    static JSONObject forDevice(JSONObject preset,boolean swapped) throws JSONException {
+        if (!preset.optBoolean(BY_EAR)) return preset;
+        preset.remove(BY_EAR);
+        return preset.put("match",PlusHistory.onEars(preset.optString("match"),swapped));
+    }
+
+    /** The phone draft, its starting filters and every Undo step follow the ears, in either EQ mode. */
+    private void exchangeDraftEars(SharedPreferences.Editor change) {
+        if (!storage.contains("draft")) return;
+        draft = new PlusPreset.Channel[]{draft[0],draft[2],draft[1]};
+        PlusHistory history = history();
+        history.exchangeEars();
+        saveHistory(change,history);
+        String start = PlusHistory.exchangeEars(storage.getString(PlusHistory.MATCH_START,""));
+        if (start == null) change.remove(PlusHistory.MATCH_START); else change.putString(PlusHistory.MATCH_START,start);
+        change.putString("draft",draftJson());
     }
 
     private void finishChannelSwap(PlusChannelSwap.Result result) {
         SharedPreferences.Editor change = storage.edit().remove(SWAP_JOURNAL);
+        if (result.origin == null) change.remove(SWAP_ORIGIN);
+        else change.putString(SWAP_ORIGIN,java.util.Base64.getEncoder().encodeToString(result.origin));
         PlusPreset.Channel[] previous = draft;
-        if (result.layered && mode == PlusPreset.Mode.LAYERED && storage.contains("draft")) {
-            draft = new PlusPreset.Channel[]{draft[0],draft[2],draft[1]};
-            change.putString("draft",draftJson()).remove("undo:1").remove("redo:1");
-            String reload = storage.getString("reload:1","");
-            if (!reload.isEmpty()) {
-                try {
-                    PlusPreset.Channel[] saved = PlusPreset.parse(reload,true,20);
-                    change.putString("reload:1",PlusPreset.file(new PlusPreset.Channel[]{saved[1],saved[0]},20));
-                } catch (IllegalArgumentException invalid) { change.remove("reload:1"); }
-            }
-        }
+        exchangeDraftEars(change);
+        change.putBoolean(SWAPPED,result.swapped);
+        save(change,new PlusHold(storage.getAll()).swapped(result.soundBefore,result.soundAfter));
         if (!change.commit()) {
             draft = previous;
             showError("Routing verified. Finish the swap again to update your phone draft.");
             return;
         }
-        toast(result.swapped ? "Swapped channels verified." : "Normal channel routing verified.");
-        syncPending();
+        toast((result.swapped ? "Swapped channels verified." : "Normal channels verified.")
+                + (result.slotRestored ? " Channel Match is back on its saved preset." : ""));
+        recheckDeviceEq();
     }
 
     private void chooseUsbMode(PlusLevels shown,int target){
-        if(!writable() || !UsbMode.supported(target) || shown.usbMode==target)return;
+        if(!supports(PlusSupport.USB_MODE) || !UsbMode.supported(target) || shown.usbMode==target)return;
         int epoch=sessionEpoch;
         new AlertDialog.Builder(this).setTitle("Switch USB mode to "+UsbMode.values()[target].label+"?")
             .setMessage("USB audio may briefly disconnect. If the control link closes, reconnect to read the active mode.")
@@ -1901,8 +2231,8 @@ public final class PlusActivity extends AppearanceActivity {
             }).show();
     }
     private void changeInput(PlusLevels shown,int source) {
-        boolean legacyInputControls = legacySettingsWritable();
-        if (!writable() || inputPending || (source == PlusLevels.USB_INPUT && !legacyInputControls)) return;
+        boolean handoff = supports(PlusSupport.PHONE_MEDIA);
+        if (inputPending || !supports(source == PlusLevels.USB_INPUT ? PlusSupport.USB_INPUT : PlusSupport.BLUETOOTH_INPUT)) return;
         int epoch=sessionEpoch;
         String address=connection.address();
         markInputPending(true);
@@ -1912,10 +2242,10 @@ public final class PlusActivity extends AppearanceActivity {
             try {
                 PlusLevels fresh=PlusLevels.read(link);
                 if(fresh.voice)throw new IOException("Wait for the call to finish.");
-                int phoneTransport=legacyInputControls ? phoneMedia.routedTransport(address) : 0;
-                long playingPhone=legacyInputControls ? fresh.activePhonePeer(phoneTransport) : 0;
+                int phoneTransport=handoff ? phoneMedia.routedTransport(address) : 0;
+                long playingPhone=handoff ? fresh.activePhonePeer(phoneTransport) : 0;
                 long targetPeer=fresh.bluetoothInputPeer(source);
-                boolean resumePhone=legacyInputControls && targetPeer!=0 && targetPeer==fresh.phonePeer(phoneTransport)
+                boolean resumePhone=handoff && targetPeer!=0 && targetPeer==fresh.phonePeer(phoneTransport)
                         && targetPeer==shown.bluetoothInputPeer(source) && !fresh.playingSelectedInput(shown,source);
                 boolean resumed=resumePhone && epoch==sessionEpoch && hasWindowFocus()
                         && phoneMedia.send(address,phoneTransport,false);
@@ -1971,7 +2301,8 @@ public final class PlusActivity extends AppearanceActivity {
         if(audioPanel!=null)audioPanel.inputPending(pending);
     }
     private void changeDac(PlusLevels shown, boolean amp, int choice) {
-        if (!writable() || channelSwapBusy || swapPending()) return;
+        if (!supports(PlusSupport.LEVELS)) return;
+        if (channelSwapBusy || swapPending()) { toast("Finish the channel swap first."); return; }
         connection.enqueue((link,state) -> {
             try {
                 if (PlusLevels.read(link).voice) throw new IOException("Wait for the call to finish.");
@@ -1980,7 +2311,7 @@ public final class PlusActivity extends AppearanceActivity {
         });
     }
     private void adjustVolume(PlusLevels shown, int target) {
-        if (!writable() || shown == null) return;
+        if (!supports(PlusSupport.LEVELS) || shown == null) return;
         connection.enqueue((link,state) -> {
             try { PlusLevels.read(link).setGain(link, state.packetSize, shown, target); }
             catch (IOException e) { runOnUiThread(() -> toast(e.getMessage())); }

@@ -10,11 +10,15 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.os.Binder
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.util.Log
+import android.view.KeyEvent
 import com.superglobalpeq.app.service.AudioLoopbackUserService
 import com.superglobalpeq.app.service.IAudioLoopbackService
 import org.json.JSONObject
@@ -25,23 +29,39 @@ class PlaybackService : Service() {
     companion object {
         const val START = "com.yinyangeq.android.playback.START"
         const val STOP = "com.yinyangeq.android.playback.STOP"
+        /** While PhoneEQ is on: hear the phone without the EQ, at the EQ's loudness, and go back. */
+        const val FLAT = "com.yinyangeq.android.playback.FLAT"
+        const val EQ = "com.yinyangeq.android.playback.EQ"
         const val CONFIG = "preset"
         const val NAME = "presetName"
         const val PRESET_ID = "presetId"
         const val MODE = "playbackMode"
+        const val START_FLAT = "flat"
         private const val CHANNEL = "playback"
         private const val NOTIFICATION = 1
         private const val DIAGNOSTICS = "playbackDiagnostics"
         private const val LAST_STARTUP = "lastStartup"
-        internal data class Status(val message: String, val busy: Boolean = false, val running: Boolean = false,
-                                   val activePresetId: String? = null, val activeMode: PresetPlaybackMode? = null)
-        @Volatile internal var status = Status("Phone EQ is off.")
+        private const val PLAYING_NAME = "playingName"
+        private const val STOP_LIMIT_MS = 5000L
+        /** When one of these is disconnected, sound moves to the phone's speaker. */
+        private val privateOutputs = setOf(AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET,
+            AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_ACCESSORY,
+            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER,
+            AudioDeviceInfo.TYPE_HEARING_AID, AudioDeviceInfo.TYPE_LINE_ANALOG, AudioDeviceInfo.TYPE_HDMI)
+        @Volatile internal var status = PlaybackStatus(PlaybackDecisions.OFF)
             private set
         @Volatile internal var lastOutputType = -1
             private set
 
         fun lastStartup(context: Context): String? = context.getSharedPreferences(DIAGNOSTICS, Context.MODE_PRIVATE)
             .getString(LAST_STARTUP, null)
+
+        /** Tells the listener once if Android ended the app while PhoneEQ was on. */
+        fun noteInterruption(context: Context) {
+            val store = context.getSharedPreferences(DIAGNOSTICS, Context.MODE_PRIVATE)
+            status = PlaybackDecisions.interruption(status, store.getString(PLAYING_NAME, null)) ?: return
+            store.edit().remove(PLAYING_NAME).apply()
+        }
 
         fun notificationsEnabled(context: Context): Boolean {
             val manager = context.getSystemService(NotificationManager::class.java)
@@ -60,39 +80,39 @@ class PlaybackService : Service() {
     private val client = Binder()
     private val args by lazy {
         Shizuku.UserServiceArgs(ComponentName(packageName, AudioLoopbackUserService::class.java.name))
-            .daemon(false).processNameSuffix("phone_eq_audio").version(4)
+            .daemon(false).processNameSuffix("phone_eq_audio").version(5)
     }
     private var bound = false
-    private var generation = 0
-    private var stopping = false
-    private var config: String? = null
-    private var name = "Phone EQ"
-    private var presetId: String? = null
-    private var mode: PresetPlaybackMode? = null
+    private val decisions = PlaybackDecisions { status = it }
     private var remote: IAudioLoopbackService? = null
+    private val audio by lazy { getSystemService(AudioManager::class.java) }
+    private val outputs = object : AudioDeviceCallback() {
+        override fun onAudioDevicesRemoved(removed: Array<AudioDeviceInfo>) = checkOutput(-1)
+    }
     private val binderDead = Shizuku.OnBinderDeadListener {
         handler.post {
-            if (!stopping) {
+            if (!decisions.stopping) {
                 if (status.busy && !status.running) rememberStartup("Shizuku stopped during startup.")
-                finishPlayback("Shizuku stopped. Phone EQ is off.")
+                finishPlayback("Shizuku stopped. PhoneEQ is off.")
             }
         }
     }
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(component: ComponentName, binder: IBinder) {
-            if (stopping) return
+            if (decisions.stopping) return
             remote = IAudioLoopbackService.Stub.asInterface(binder)
             applyPreset()
         }
 
         override fun onServiceDisconnected(component: ComponentName) {
             remote = null
-            if (!stopping && status.busy && !status.running) rememberStartup("Shizuku audio service disconnected during startup.")
-            if (!stopping) finishPlayback("The audio connection ended. Phone EQ is off.")
+            if (decisions.stopping) return
+            if (status.busy && !status.running) rememberStartup("Shizuku audio service disconnected during startup.")
+            finishPlayback("The audio connection ended. PhoneEQ is off.")
         }
     }
     private val timeout = Runnable {
-        if (remote == null && !stopping) {
+        if (remote == null && !decisions.stopping) {
             rememberStartup("Shizuku audio service connection timed out.")
             finishPlayback("Could not connect to the Shizuku audio service.")
         }
@@ -100,41 +120,44 @@ class PlaybackService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        lastOutputType = -1
         getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(CHANNEL, "Phone EQ playback", NotificationManager.IMPORTANCE_LOW))
+            NotificationChannel(CHANNEL, "PhoneEQ playback", NotificationManager.IMPORTANCE_LOW))
         Shizuku.addBinderDeadListener(binderDead)
+        audio.registerAudioDeviceCallback(outputs, handler)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == STOP) {
-            finishPlayback("Phone EQ is off.")
-            return START_NOT_STICKY
+        when (intent?.action) {
+            STOP -> finishPlayback(PlaybackDecisions.OFF)
+            FLAT, EQ -> if (decisions.listen(flat = intent.action == FLAT)) applyPreset()
+                else if (decisions.idle) stopSelf(startId)
+            START -> start(intent)
+            else -> stopSelf(startId)
         }
-        if (intent?.action != START) {
-            stopSelf(startId)
-            return START_NOT_STICKY
-        }
-        config = intent.getStringExtra(CONFIG)
-        presetId = intent.getStringExtra(PRESET_ID)
-        val modeName = intent.getStringExtra(MODE)
-        mode = PresetPlaybackMode.entries.firstOrNull { it.name == modeName }
-        name = PresetInput.title(intent.getStringExtra(NAME) ?: "Phone EQ")
-        startForeground(NOTIFICATION, notification("Starting Phone EQ…"))
+        return START_NOT_STICKY
+    }
+
+    private fun start(intent: Intent) {
+        startForeground(NOTIFICATION, notification(if (status.running) status.message else "Starting PhoneEQ…", status.active))
+        val config = intent.getStringExtra(CONFIG)
         if (config == null || !authorized()) {
             rememberStartup(if (config == null) "No preset configuration provided." else "Shizuku is unavailable or unauthorized.")
             finishPlayback("Start Shizuku with Android debugging and grant access first.")
-            return START_NOT_STICKY
+            return
         }
         if (!notificationsEnabled(this)) {
             rememberStartup("Playback notifications are disabled.")
-            finishPlayback("Enable playback notifications to use Phone EQ.")
-            return START_NOT_STICKY
+            finishPlayback("Enable playback notifications to use PhoneEQ.")
+            return
         }
-        if (stopping) return START_NOT_STICKY
+        val modeName = intent.getStringExtra(MODE)
+        if (!decisions.play(PlaybackSession(config, PresetInput.title(intent.getStringExtra(NAME) ?: "PhoneEQ"),
+                intent.getStringExtra(PRESET_ID), PresetPlaybackMode.entries.firstOrNull { it.name == modeName },
+                intent.getBooleanExtra(START_FLAT, false)))) return
         if (!status.running) rememberStartup("Connecting to the Shizuku audio service…")
-        status = status.copy(message = "Starting Phone EQ…", busy = true)
         if (remote != null) applyPreset()
         else if (!bound) {
             try {
@@ -146,54 +169,64 @@ class PlaybackService : Service() {
                 finishPlayback("Could not bind the Shizuku audio service.")
             }
         }
-        return START_NOT_STICKY
     }
 
     private fun applyPreset() {
         val service = remote ?: return
-        val preset = config ?: return
-        val activeName = name
-        val activeId = presetId
-        val activeMode = mode
-        val attempt = ++generation
+        val attempt = decisions.attempt() ?: return
         handler.removeCallbacks(timeout)
         worker.execute {
             val result = runCatching {
                 service.registerClientToken(client)
-                val listening = JSONObject(service.statusJson).optBoolean("running")
-                if (listening) {
-                    service.updateDspConfig(preset)
-                } else service.startLoopback(preset)
+                val settings = attempt.session.settings()
+                if (JSONObject(service.statusJson).optBoolean("running")) service.updateDspConfig(settings)
+                else service.startLoopback(settings)
             }
             val applied = result.getOrDefault(false)
             val diagnostics = runCatching { JSONObject(service.statusJson) }.getOrNull()
-            lastOutputType = diagnostics?.optInt("outputType", -1) ?: -1
-            val problem = diagnostics?.optString("error").orEmpty()
+            val problem = diagnostics?.optString("error")?.takeUnless { it.isBlank() || it == "null" }
             handler.post {
-                if (attempt != generation || stopping) return@post
-                if (!status.running || !applied) {
-                    val trace = diagnostics?.optString("startupTrace").orEmpty()
-                    val error = result.exceptionOrNull()?.javaClass?.simpleName
-                    rememberStartup(listOfNotNull(
-                        trace.takeIf { it.isNotBlank() },
-                        error?.let { "Shizuku audio service call failed ($it)." },
-                        when {
-                            applied -> "Playback started."
-                            problem.isNotBlank() && problem != "null" -> problem
-                            else -> "Audio routing could not start."
-                        },
-                    ).joinToString("\n"))
+                val starting = !status.running
+                val outcome = decisions.answered(attempt, applied, diagnostics?.optBoolean("running") == true, problem)
+                if (outcome == PlaybackDecisions.Outcome.Superseded) return@post
+                if (starting || !applied) rememberStartup(listOfNotNull(
+                    diagnostics?.optString("startupTrace")?.takeIf { it.isNotBlank() },
+                    result.exceptionOrNull()?.let { "Shizuku audio service call failed (${it.javaClass.simpleName})." },
+                    if (applied) "Playback started." else problem ?: "Audio routing could not start.",
+                ).joinToString("\n"))
+                when (outcome) {
+                    is PlaybackDecisions.Outcome.Playing -> {
+                        getSharedPreferences(DIAGNOSTICS, MODE_PRIVATE).edit()
+                            .putString(PLAYING_NAME, outcome.session.name).apply()
+                        keepPlaying(service, attempt, outcome.session, diagnostics)
+                    }
+                    is PlaybackDecisions.Outcome.Kept -> keepPlaying(service, attempt, outcome.session, diagnostics)
+                    is PlaybackDecisions.Outcome.Ended -> finishPlayback(outcome.message)
+                    PlaybackDecisions.Outcome.Superseded -> Unit
                 }
-                if (applied) {
-                    val playing = activeMode?.let { "$activeName · ${it.label}" } ?: activeName
-                    status = Status("Playing · $playing", running = true, activePresetId = activeId, activeMode = activeMode)
-                    getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification(playing))
-                    poll(service, attempt)
-                } else finishPlayback(
-                    if (problem.isBlank() || problem == "null") "Audio routing could not start on this device."
-                    else "Audio routing could not start. $problem")
             }
         }
+    }
+
+    private fun keepPlaying(service: IAudioLoopbackService, attempt: PlaybackDecisions.Attempt, session: PlaybackSession,
+                            diagnostics: JSONObject?) {
+        checkOutput(diagnostics?.optInt("outputType", -1) ?: -1)
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification(session.line, session))
+        poll(service, attempt)
+    }
+
+    /**
+     * Records the output in use. When headphones are disconnected, Android tells players to pause, except while an audio
+     * policy such as PhoneEQ's routes media. PhoneEQ then sends the pause itself, so music does not go on from the speaker.
+     */
+    private fun checkOutput(type: Int) {
+        val present = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { it.type }.toSet()
+        if (status.running && PlaybackDecisions.lostPrivateOutput(lastOutputType, privateOutputs, present)) {
+            for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP))
+                audio.dispatchMediaKeyEvent(KeyEvent(action, KeyEvent.KEYCODE_MEDIA_PAUSE))
+            lastOutputType = -1
+        }
+        if (type in present) lastOutputType = type
     }
 
     private fun rememberStartup(trace: String) {
@@ -201,20 +234,20 @@ class PlaybackService : Service() {
         getSharedPreferences(DIAGNOSTICS, MODE_PRIVATE).edit().putString(LAST_STARTUP, trace).apply()
     }
 
-    private fun poll(service: IAudioLoopbackService, attempt: Int) {
+    private fun poll(service: IAudioLoopbackService, attempt: PlaybackDecisions.Attempt) {
         handler.postDelayed({
-            if (attempt != generation || stopping) return@postDelayed
+            if (!decisions.isLatest(attempt)) return@postDelayed
             if (!notificationsEnabled(this) || !authorized()) {
                 rememberStartup(listOfNotNull(lastStartup(this), "Playback access changed.").joinToString("\n"))
-                finishPlayback("Playback access changed. Phone EQ is off.")
+                finishPlayback("Playback access changed. PhoneEQ is off.")
                 return@postDelayed
             }
             worker.execute {
                 val diagnostics = runCatching { JSONObject(service.statusJson) }.getOrNull()
                 handler.post {
-                    if (attempt != generation || stopping) return@post
+                    if (!decisions.isLatest(attempt)) return@post
                     if (diagnostics?.optBoolean("running") == true) {
-                        lastOutputType = diagnostics.optInt("outputType", lastOutputType)
+                        checkOutput(diagnostics.optInt("outputType", -1))
                         poll(service, attempt)
                     } else {
                         val error = diagnostics?.optString("error").orEmpty()
@@ -222,7 +255,7 @@ class PlaybackService : Service() {
                             ?: "Audio processing stopped."
                         val trace = diagnostics?.optString("startupTrace").orEmpty()
                         rememberStartup(listOf(trace, reason).filter(String::isNotBlank).joinToString("\n"))
-                        finishPlayback("Audio processing stopped. Phone EQ is off.")
+                        finishPlayback("Audio processing stopped. PhoneEQ is off.")
                     }
                 }
             }
@@ -230,22 +263,45 @@ class PlaybackService : Service() {
     }
 
     private fun finishPlayback(message: String) {
-        if (stopping) return
-        stopping = true
-        generation++
+        if (!decisions.stop()) return
         handler.removeCallbacksAndMessages(null)
-        status = Status("Stopping Phone EQ…", busy = true)
+        stopHelper { confirmed ->
+            if (!decisions.stopped(message, confirmed)) return@stopHelper
+            forgetPlaying()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
+    }
+
+    /** Gives the phone its normal sound back. [done] runs once on the main thread, at the latest after the stop limit. */
+    private fun stopHelper(done: (Boolean) -> Unit) {
         val service = remote
         remote = null
-        worker.execute {
-            runCatching { service?.stopLoopback() }
-            handler.post {
-                releaseConnection()
-                status = Status(message)
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
-            }
+        var finished = false
+        fun finish(confirmed: Boolean) {
+            if (finished) return
+            finished = true
+            releaseConnection()
+            done(confirmed)
         }
+        val limit = Runnable {
+            // A stuck audio call also holds the worker, and without Shizuku nothing else can end the helper.
+            if (service != null && !finished) Thread({ runCatching { service.destroy() } }, "phone-eq-end-helper").start()
+            finish(false)
+        }
+        worker.execute {
+            val stopped = service == null || stopAudio(service)
+            handler.post { handler.removeCallbacks(limit); finish(stopped) }
+        }
+        handler.postDelayed(limit, STOP_LIMIT_MS)
+    }
+
+    /** True once the helper has given the phone its normal sound back, or has ended. */
+    private fun stopAudio(service: IAudioLoopbackService): Boolean {
+        val stopped = runCatching { service.stopLoopback() }.isSuccess
+        // Shizuku ends the helper when it is unbound. Without Shizuku, or if stopping failed, it has to end itself.
+        if (!stopped || !Shizuku.pingBinder()) runCatching { service.destroy() }
+        return stopped || !service.asBinder().pingBinder()
     }
 
     private fun releaseConnection() {
@@ -254,25 +310,33 @@ class PlaybackService : Service() {
         runCatching { Shizuku.unbindUserService(args, connection, true) }
     }
 
+    private fun forgetPlaying() =
+        getSharedPreferences(DIAGNOSTICS, MODE_PRIVATE).edit().remove(PLAYING_NAME).apply()
+
     override fun onDestroy() {
-        handler.removeCallbacksAndMessages(null)
+        audio.unregisterAudioDeviceCallback(outputs)
         Shizuku.removeBinderDeadListener(binderDead)
-        val service = remote
-        remote = null
-        worker.execute { runCatching { service?.stopLoopback() } }
-        releaseConnection()
+        if (!decisions.idle) {
+            if (!decisions.stopping) {
+                handler.removeCallbacksAndMessages(null)
+                stopHelper {}
+            }
+            decisions.abandoned()
+            forgetPlaying()
+        }
         worker.shutdown()
-        if (!stopping) status = Status("Phone EQ is off.")
         super.onDestroy()
     }
 
-    private fun notification(text: String): Notification {
+    private fun notification(text: String, playing: PlaybackSession?): Notification {
+        fun command(code: Int, action: String) = PendingIntent.getService(this, code,
+            Intent(this, PlaybackService::class.java).setAction(action), PendingIntent.FLAG_IMMUTABLE)
         val open = PendingIntent.getActivity(this, 0, Intent(this, PlaybackActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE)
-        val stop = PendingIntent.getService(this, 1, Intent(this, PlaybackService::class.java).setAction(STOP),
-            PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.ic_media_play)
-            .setContentTitle("YinYang Phone EQ").setContentText(text).setContentIntent(open)
-            .setOngoing(true).addAction(Notification.Action.Builder(null, "Stop EQ", stop).build()).build()
+            .setContentTitle("PhoneEQ").setContentText(text).setContentIntent(open).setOngoing(true).apply {
+                if (playing != null) addAction(Notification.Action.Builder(null, if (playing.flat) "EQ On" else "Flat",
+                    if (playing.flat) command(3, EQ) else command(2, FLAT)).build())
+            }.addAction(Notification.Action.Builder(null, "Stop", command(1, STOP)).build()).build()
     }
 }

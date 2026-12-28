@@ -57,7 +57,7 @@ abstract class CompanionLibrary extends AppearanceActivity {
             }catch(Exception e){
                 if((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE)!=0)
                     android.util.Log.d("YYEQ.Catalog", "Catalog request failed: "+e.getClass().getSimpleName()+" · "+e.getMessage());
-                String reason=online()?"Target service unavailable. Try again.":OFFLINE_INDEX;
+                String reason=online()?TargetCatalog.problem(key):OFFLINE_INDEX;
                 runOnUiThread(()->js("targetReply("+request+",null,"+JSONObject.quote(reason)+")"));
             }
         });
@@ -152,7 +152,7 @@ abstract class CompanionLibrary extends AppearanceActivity {
             }
         });
         String bootstrap="<script>init("+plus()+","+grant.linked()+","+color(BG)+","+color(INK)+","+color(PANEL)+","+color(LINE)+",'"+
-                (theme(this)==2?"light":"dark")+"',"+firstTab+","+color(BLUE)+","+color(MUTED)+","+color(ACTIVE)+","+standalone()+");</script>";
+                (AppearanceActivity.light(this)?"light":"dark")+"',"+firstTab+","+color(BLUE)+","+color(MUTED)+","+color(ACTIVE)+","+standalone()+");</script>";
         io.execute(()->{
             try(InputStream f=getAssets().open("library.html")){
                 String html=read(f,2*1024*1024)+bootstrap;
@@ -173,7 +173,7 @@ abstract class CompanionLibrary extends AppearanceActivity {
     private LinearLayout eqMenu;
     private void drawNavigation(){
         if(standalone()){
-            standaloneTitle.setText(autoEq?"Auto EQ":"Saved library");
+            standaloneTitle.setText(autoEq?"Auto EQ":"Saved EQs");
             return;
         }
         if(eqMenu!=null)((LinearLayout)eqMenu.getParent()).removeView(eqMenu);
@@ -229,12 +229,28 @@ abstract class CompanionLibrary extends AppearanceActivity {
     private void message(String msg){js("status("+JSONObject.quote(msg)+")");}
     private void toast(String msg){Toast.makeText(this,msg,Toast.LENGTH_SHORT).show();}
     private void showCode(){try{js("pairing("+JSONObject.quote(grant.challenge().substring(0,8).toUpperCase(java.util.Locale.ROOT))+","+grant.issued()+")");}catch(Exception e){message("Create a new approval link.");}}
+    private boolean codeExpired(){return !grant.linked() && grant.issued()>0 && System.currentTimeMillis()-grant.issued()>=600000;}
+    /** The code may have been approved just before it expired, so the site is asked once more before it is dropped. */
     private void expireRequest(){
-        long issued=grant.issued();
-        if(grant.linked() || issued==0 || System.currentTimeMillis()-issued<600000)return;
+        if(!codeExpired())return;
         if(busy){page.postDelayed(()->{if(!isDestroyed())expireRequest();},250);return;}
-        grant.clear();
+        fetch(false,true);
+    }
+    private long announcedExpiry;
+    /** While offline, an expired code stays stored and is checked on every return. The page hears about it once. */
+    private void announceExpiry(){
+        if(announcedExpiry==grant.issued())return;
+        announcedExpiry=grant.issued();
         js("requestEnded('expired')");
+    }
+    /** Removes a pending link that the browser may already have approved. */
+    private void forgetPending(String secret){
+        if(secret!=null)io.execute(()->{
+            try{new AccountLibraryClient(CompanionAccountSync.site(this),false).disconnect(secret);}catch(Exception ignored){}
+        });
+    }
+    private String pendingSecret(){
+        try{return grant.issued()>0 && !grant.linked()?grant.secret():null;}catch(Exception unreadable){return null;}
     }
     private void approval(boolean share){
         try{
@@ -276,9 +292,9 @@ abstract class CompanionLibrary extends AppearanceActivity {
     }
     private void fetch(boolean disconnect){fetch(disconnect,false);}
     private void fetch(boolean disconnect,boolean force){
-        if(busy)return;
+        if(busy){if(disconnect)message("Sync is still running. Disconnect again when it finishes.");return;}
         busy=true;
-        message(disconnect?"Disconnecting…":"Reading saved audio settings…");
+        if(disconnect)message("Disconnecting…");else js("syncStarted()");
         io.execute(()->{
             if(disconnect){
                 boolean removed=false;
@@ -292,7 +308,7 @@ abstract class CompanionLibrary extends AppearanceActivity {
                 runOnUiThread(()->{
                     busy=false;
                     js("signedOut()");
-                    if(!confirmed)message("Disconnected on this phone. Remove the link on the website under Linked phones.");
+                    if(!confirmed)message("Disconnected on this phone. Remove the link on the website under Linked Phones.");
                 });
                 return;
             }
@@ -308,15 +324,19 @@ abstract class CompanionLibrary extends AppearanceActivity {
                 switch(result.state){
                     case PAUSED:
                         js("accessPaused()");
-                        message("Sync may be paused or access may have been removed. Check Sync in your approved browser.");
                         break;
                     case CANCELLED: js("requestEnded('cancel')");break;
-                    case WAITING: message("Waiting for browser approval.");break;
-                    case UNLINKED: message("Link your browser account first.");break;
-                    case OFFLINE:
-                        if(result.pages==null)message("Sync unavailable. Try again.");
+                    case WAITING:
+                        if(codeExpired()){announceExpiry();grant.clear();}
+                        else js("syncNote('Waiting for browser approval.')");
                         break;
-                    case ERROR: message("Could not verify the account library. Try again.");break;
+                    case UNLINKED: js("syncNote('Link your browser account first.')");break;
+                    case OFFLINE:
+                        // The code stays stored until the site confirms that nobody approved it.
+                        if(codeExpired())announceExpiry();
+                        else if(result.pages==null)js("syncNote('Sync unavailable. Try again.')");
+                        break;
+                    case ERROR: js("syncNote('Could not verify the account library. Try again.')");break;
                     default: break;
                 }
             });
@@ -324,43 +344,42 @@ abstract class CompanionLibrary extends AppearanceActivity {
     }
     private boolean readingHistory;
     private String saveAfterHistory;
+    /** The page waits for an answer to every save, so a save that is not sent is reported too. */
+    private void notSent(String reason){js(AccountLibraryClient.Saved.refused(reason).script());}
     private void libraryRequest(String payload,int offset){
-        if(!grant.linked()){if(payload!=null)message("Link a browser with upload permission to save this entry.");return;}
+        final boolean save=payload!=null;
+        if(!grant.linked()){if(save)notSent("Link a browser with upload permission to save this entry.");return;}
         if(busy){
-            if(payload!=null && readingHistory && saveAfterHistory==null)saveAfterHistory=payload;
-            else if(payload!=null)message("A sync operation is in progress. Retry when it finishes.");
+            if(save && readingHistory && saveAfterHistory==null)saveAfterHistory=payload;
+            else if(save)notSent("Sync is still running. Save this again when it finishes.");
             return;
         }
-        readingHistory=payload==null;
+        readingHistory=!save;
         busy=true;
         io.execute(()->{
-            HttpURLConnection conn=null;
+            AccountLibraryClient client=new AccountLibraryClient(CompanionAccountSync.site(this),false);
+            String reply;
+            boolean stored=false,failed=false;
             try{
-                boolean save=payload!=null;
-                conn=(HttpURLConnection)new URL(CompanionAccountSync.site(this)+"/api/companion/library"+(save?"":"?history="+offset)).openConnection();
-                conn.setInstanceFollowRedirects(false);conn.setConnectTimeout(12000);conn.setReadTimeout(30000);conn.setUseCaches(false);
-                conn.setRequestProperty("Authorization","Bearer "+grant.secret());
-                if(save){conn.setRequestMethod("POST");conn.setDoOutput(true);conn.setRequestProperty("Content-Type","application/json");
-                    try(OutputStream out=conn.getOutputStream()){out.write(payload.getBytes(StandardCharsets.UTF_8));}}
-                int code=conn.getResponseCode();
-                if(code!=200){
-                    String reason="Could not access My Collection. Refresh Sync and try again.";
-                    try(InputStream in=conn.getErrorStream()){reason=new JSONObject(read(in,4096)).optString("error",reason);}catch(Exception ignored){}
-                    throw new IOException(reason);
-                }
-                try(InputStream in=conn.getInputStream()){
-                    final String data=new JSONObject(read(in,1024*1024)).toString();
-                    runOnUiThread(()->{busy=false;readingHistory=false;if(isDestroyed())return;
-                        if(save){js("saveFinished()");fetch(false,true);}
-                        else{
-                            js("receivedHistory("+offset+",JSON.parse("+JSONObject.quote(data)+"))");
-                            String queued=saveAfterHistory;saveAfterHistory=null;
-                            if(queued!=null)libraryRequest(queued,0);
-                        }
-                    });
-                }
-            }catch(Exception e){runOnUiThread(()->{busy=false;readingHistory=false;saveAfterHistory=null;message(e instanceof IOException?e.getMessage():"Sync unavailable.");});}
-            finally{if(conn!=null)conn.disconnect();}
+                String secret=grant.secret();
+                if(save){
+                    AccountLibraryClient.Saved result=client.save(secret,payload);
+                    stored=result.stored;reply=result.script();
+                }else reply="receivedHistory("+offset+",JSON.parse("+JSONObject.quote(client.history(secret,offset).toString())+"))";
+            }catch(IOException refused){failed=true;reply=refused.getMessage();}
+            catch(Exception unreadable){failed=true;reply="Android secure credential storage is unavailable.";}
+            final String answer=reply;
+            final boolean confirmed=stored,problem=failed;
+            runOnUiThread(()->{
+                busy=false;readingHistory=false;
+                if(!problem)js(answer);
+                else if(save)notSent(answer);
+                else js("historyFailed("+JSONObject.quote(answer)+")");
+                if(confirmed && !isDestroyed())fetch(false,true);
+                // A save that waited for the history is sent even if that failed or the screen was closed.
+                String queued=saveAfterHistory;saveAfterHistory=null;
+                if(queued!=null)libraryRequest(queued,0);
+            });
         });
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
@@ -493,7 +512,7 @@ abstract class CompanionLibrary extends AppearanceActivity {
                 String preferred=CompanionAccountSync.setting(CompanionLibrary.this,"PREFERRED_PHONE_EQ_PACKAGE","");
                 if(!preferred.isEmpty()){
                     try{startActivityForResult(new Intent(handoff).setPackage(preferred),PHONE_EQ_HANDOFF);return;}
-                    catch(android.content.ActivityNotFoundException noPreview){/* Try the installed Phone EQ. */}
+                    catch(android.content.ActivityNotFoundException noPreview){/* Try the installed PhoneEQ. */}
                 }
                 try{startActivityForResult(handoff,PHONE_EQ_HANDOFF);}
                 catch(android.content.ActivityNotFoundException missing){
@@ -501,7 +520,7 @@ abstract class CompanionLibrary extends AppearanceActivity {
                         toast("Install the YYEQ PhoneEQ Account Preview to open this EQ.");return;
                     }
                     try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(SITE+"/android#phone-eq")));}
-                    catch(android.content.ActivityNotFoundException noBrowser){toast("Get YinYang Phone EQ at yinyangeq.com/android.");}
+                    catch(android.content.ActivityNotFoundException noBrowser){toast("Get YYEQ PhoneEQ at yinyangeq.com/android.");}
                 }
             });
         }
@@ -524,13 +543,20 @@ abstract class CompanionLibrary extends AppearanceActivity {
             runOnUiThread(()->{
                 if(isDestroyed() || isFinishing() || binding()==null || !binding().active(CompanionLibrary.this))return;
                 try{new FitPair(payload);compareFits(payload);}
-                catch(JSONException error){message("Could not open these two fits in Blind A/B.");}
+                catch(JSONException error){message("Could not open these two fits in Blind Comparison.");}
             });
         }
-        @JavascriptInterface public void link(){runOnUiThread(()->{if(busy || grant.linked())return;try{grant.create();showCode();}catch(Exception e){message("Android secure credential storage is unavailable.");}});}
+        @JavascriptInterface public void link(){runOnUiThread(()->{
+            if(grant.linked())return;
+            if(busy){message("Still checking the last request. Try again in a moment.");return;}
+            forgetPending(pendingSecret());
+            try{grant.create();showCode();}catch(Exception e){message("Android secure credential storage is unavailable.");}});}
         @JavascriptInterface public void expireRequest(){runOnUiThread(CompanionLibrary.this::expireRequest);}
         @JavascriptInterface public void cancelRequest(){runOnUiThread(()->{
-            if(busy || grant.linked())return;grant.clear();js("requestEnded('cancel')");
+            if(grant.linked())return;
+            if(busy){message("Still checking the last request. Try again in a moment.");return;}
+            String secret=pendingSecret();
+            grant.clear();js("requestEnded('cancel')");forgetPending(secret);
         });}
         @JavascriptInterface public void reportIssue(){runOnUiThread(()->{
             try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://github.com/yinyangeqlab/yinyang-eq-lab/issues/new")));}

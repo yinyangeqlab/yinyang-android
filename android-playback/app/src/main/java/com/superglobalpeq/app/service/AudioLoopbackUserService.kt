@@ -40,6 +40,7 @@ class AudioLoopbackUserService : IAudioLoopbackService.Stub() {
         private const val RULE_MATCH_UID = 0x1 shl 2
         private const val ROUTE_FLAG_LOOP_BACK = 0x1 shl 1
         private const val AUDIO_MANAGER_SUCCESS = 0
+        private const val EXIT_LIMIT_MS = 3000L
         private const val SAMPLE_RATE = PHONE_DSP_RATE
         private const val BLOCK_SHORTS = 480 * 2 // 10 ms @ 48 kHz stereo PCM_16BIT
     }
@@ -410,8 +411,15 @@ class AudioLoopbackUserService : IAudioLoopbackService.Stub() {
                 lastError = "Android could not open the media playback route."
             }
         } finally {
-            loopRunning.set(false)
+            // Media stays silent while its route is registered and nothing reads it, so give it back at once.
+            if (loopRunning.getAndSet(false)) releaseAfterFailure(Thread.currentThread())
         }
+    }
+
+    private fun releaseAfterFailure(loop: Thread) {
+        Thread({
+            synchronized(stateLock) { if (workerThread === loop) stopInternal() }
+        }, "peq-route-release").start()
     }
 
     override fun updateDspConfig(dspConfigJson: String): Boolean {
@@ -424,7 +432,12 @@ class AudioLoopbackUserService : IAudioLoopbackService.Stub() {
 
     override fun stopLoopback() {
         requireActiveClient()
-        synchronized(stateLock) { stopInternal() }
+        val identity = Binder.clearCallingIdentity()
+        try {
+            synchronized(stateLock) { stopInternal() }
+        } finally {
+            Binder.restoreCallingIdentity(identity)
+        }
     }
 
     private fun stopInternal() {
@@ -459,22 +472,15 @@ class AudioLoopbackUserService : IAudioLoopbackService.Stub() {
         workerThread = null
 
         audioPolicyObj?.let { policy ->
-            try {
-                val audioPolicyClass = Class.forName("android.media.audiopolicy.AudioPolicy")
-                val am = audioManager
-                if (am != null) {
-                    AudioManager::class.java
-                        .getMethod("unregisterAudioPolicy", audioPolicyClass)
-                        .invoke(am, policy)
-                } else {
-                    val unregStatic = AudioManager::class.java
-                        .getDeclaredMethod("unregisterAudioPolicyAsyncStatic", audioPolicyClass)
-                    unregStatic.isAccessible = true
-                    unregStatic.invoke(null, policy)
-                }
-            } catch (t: Throwable) {
-                Log.w(TAG, "unregisterAudioPolicy error", t)
-            }
+            val type = Class.forName("android.media.audiopolicy.AudioPolicy")
+            val manager = audioManager
+            val released = manager != null && runCatching {
+                AudioManager::class.java.getMethod("unregisterAudioPolicy", type).invoke(manager, policy)
+            }.onFailure { Log.w(TAG, "unregisterAudioPolicy error", it) }.isSuccess
+            if (!released) runCatching {
+                AudioManager::class.java.getDeclaredMethod("unregisterAudioPolicyAsyncStatic", type)
+                    .apply { isAccessible = true }.invoke(null, policy)
+            }.onFailure { Log.w(TAG, "unregisterAudioPolicyAsyncStatic error", it) }
         }
         audioPolicyObj = null
     }
@@ -524,6 +530,11 @@ class AudioLoopbackUserService : IAudioLoopbackService.Stub() {
     private fun destroyService() {
         if (!destroying.compareAndSet(false, true)) return
         Log.i(TAG, "Destroying AudioLoopbackUserService cleanly")
+        // Android drops the audio route when this process ends, so a stuck audio call must not keep it alive.
+        Thread({
+            Thread.sleep(EXIT_LIMIT_MS)
+            Runtime.getRuntime().halt(1)
+        }, "peq-exit-limit").apply { isDaemon = true }.start()
         synchronized(clientLock) {
             unlinkClientTokenLocked()
         }

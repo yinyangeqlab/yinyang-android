@@ -46,7 +46,8 @@ public final class CompanionAccountSync extends Application implements Applicati
             if (secret == null) return new Result(State.UNLINKED, null);
             challenge = LibraryGrant.challengeFor(secret);
         } catch (Exception failure) { return new Result(State.ERROR, null); }
-        if (!force && challenge.equals(lastChallenge) && SystemClock.elapsedRealtime() - finishedAt < 30_000)
+        // A pending code is always checked, so returning from the approval page shows its result at once.
+        if (!force && grant.linked() && challenge.equals(lastChallenge) && SystemClock.elapsedRealtime() - finishedAt < 30_000)
             return lastResult;
 
         JSONArray previous = grant.cachedPages();

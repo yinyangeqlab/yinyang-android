@@ -21,10 +21,35 @@ final class Updates {
     final Context ctx;
     final Map<String, App> apps = new LinkedHashMap<>();
     private final UpdateChannel channel;
-    interface Progress { void show(String text); }
+    interface Progress {
+        void show(String step);
+        /** Changes twice a second, so it must not be announced. */
+        void amount(String text);
+    }
     private final Progress progress;
     private final AtomicFile catalog;
     private final File dir;
+    private volatile boolean canceled;
+    private volatile HttpsURLConnection active;
+
+    static final class Canceled extends IOException {
+        Canceled() { super("Canceled"); }
+    }
+
+    /** The download finished, but it is not the build the release describes. Nothing is installed or kept. */
+    static final class Rejected extends IOException {
+        Rejected(String reason) { super(reason); }
+    }
+
+    boolean canceled() { return canceled; }
+
+    /** Stops a running download. Nothing that is already installed or saved changes. */
+    void cancel() {
+        canceled = true;
+        HttpsURLConnection open = active;
+        // Closing a connection can use the network, so it cannot run on the main thread.
+        if (open != null) new Thread(open::disconnect).start();
+    }
 
     static class App {
         final String id, label, launcherLabel, notificationLabel, downloadName, signer;
@@ -36,6 +61,8 @@ final class Updates {
         File baseApk;
         boolean patched;
         boolean current, blocked, ready, launchable;
+        /** The installed app or its new build could not be verified. */
+        boolean troubled;
         App(JSONObject pin) throws JSONException {
             id = pin.getString("package");
             label = pin.getString("label");
@@ -141,6 +168,7 @@ final class Updates {
                 }
             } catch (Exception e) {
                 a.problem = "Could not verify this build. Check again.";
+                a.troubled = true;
             }
         }
         cleanStagedApks();
@@ -194,7 +222,8 @@ final class Updates {
         a.installed = displayVersion(pi.versionName, pi.getLongVersionCode());
         if (!signed(a, pi)) {
             a.blocked = true;
-            a.problem = "Installed app uses a different signing key.";
+            a.troubled = true;
+            a.problem = "Yin Yang EQ Lab did not sign the installed app, so App Manager can’t update it.";
             return;
         }
         a.baseApk = new File(pi.applicationInfo.sourceDir);
@@ -214,7 +243,7 @@ final class Updates {
             return;
         if (pi.getLongVersionCode() > a.code) {
             a.blocked = true;
-            a.problem = "Installed version is newer.";
+            a.problem = "The installed version is newer than the latest release.";
             return;
         }
         if (pi.getLongVersionCode() == a.code)
@@ -222,16 +251,26 @@ final class Updates {
     }
 
     static String displayVersion(String version, long code) {
-        return UpdateChannel.PRIVATE ? "v" + version + " (" + code + ")" : "v" + version + " · Build #" + code;
+        return UpdateChannel.PRIVATE ? "v" + version + " (" + code + ")" : "v" + version + " · Build " + code;
     }
 
-    private void fetch(String path, File target, long expected) throws IOException {
+    private void fetch(String path, File target, long expected, String label) throws IOException {
+        if (canceled) throw new Canceled();
         HttpsURLConnection c = channel.open(path);
+        active = c;
         try (InputStream in = c.getInputStream(); FileOutputStream out = new FileOutputStream(target)) {
             long remaining = expected;
             byte[] buffer = new byte[65536];
             int n;
+            long shown = 0;
             while ((n = in.read(buffer)) != -1) {
+                if (canceled) throw new Canceled();
+                long now = android.os.SystemClock.elapsedRealtime();
+                if (now - shown >= 500) {
+                    shown = now;
+                    if (progress != null)
+                        progress.amount(megabytes(expected - remaining) + " of " + megabytes(expected) + " MB");
+                }
                 if (n > remaining)
                     throw new IOException("Unexpected download size.");
                 out.write(buffer, 0, n);
@@ -240,9 +279,19 @@ final class Updates {
             if (remaining != 0)
                 throw new IOException("Incomplete download.");
             out.getFD().sync();
+        } catch (IOException failure) {
+            if (canceled) throw new Canceled();
+            throw failure;
         } finally {
+            active = null;
             c.disconnect();
         }
+        if (canceled) throw new Canceled();
+        report("Verifying " + label + "…");
+    }
+
+    private static String megabytes(long bytes) {
+        return String.format(Locale.getDefault(), "%.1f", bytes / 1048576.0);
     }
 
     private static void addPatch(App app, JSONObject patch) {
@@ -257,7 +306,8 @@ final class Updates {
             throw new IOException("Unavailable build");
         File temp = File.createTempFile("download-", ".apk", ctx.getCacheDir());
         try {
-            fetch(channel.apk(app), temp, app.size);
+            report("Downloading " + app.label + "…");
+            fetch(channel.apk(app), temp, app.size, app.label);
             verify(app, temp);
             return temp;
         } catch (Exception e) {
@@ -271,7 +321,7 @@ final class Updates {
             progress.show(text);
     }
 
-    private boolean tryPatch(App a, File staged) {
+    private boolean tryPatch(App a, File staged) throws Canceled {
         if (a.patches.isEmpty() || a.baseApk == null)
             return false;
         File patch = null;
@@ -282,13 +332,15 @@ final class Updates {
             patch = File.createTempFile("incoming-", ".patch", dir);
             String hash = offer.getString("sha256");
             report("Downloading patch · " + a.label);
-            fetch(channel.patch(hash), patch, offer.getLong("bytes"));
+            fetch(channel.patch(hash), patch, offer.getLong("bytes"), a.label);
             if (!digest(patch).equals(hash))
                 return false;
             report("Applying and verifying patch · " + a.label);
             ApkPatch.apply(a.baseApk, patch, staged, a.size);
             verify(a, staged);
             return true;
+        } catch (Canceled stop) {
+            throw stop;
         } catch (Exception failedPatch) {
             return false;
         } finally {
@@ -304,9 +356,10 @@ final class Updates {
             a.patched = tryPatch(a, temp);
             if (!a.patched) {
                 report("Downloading full APK · " + a.label);
-                fetch(channel.apk(a), temp, a.size);
+                fetch(channel.apk(a), temp, a.size, a.label);
                 verify(a, temp);
             }
+            if (canceled) throw new Canceled();
             if (!temp.renameTo(file(a)))
                 throw new IOException("Cannot stage this update.");
         } finally {
@@ -317,6 +370,7 @@ final class Updates {
     void stageVerified(App app) throws Exception {
         File temp = downloadVerified(app);
         try {
+            if (canceled) throw new Canceled();
             if (!temp.renameTo(file(app)))
                 throw new IOException("Cannot stage this update.");
         } finally {
@@ -330,11 +384,11 @@ final class Updates {
     }
     void verify(App a, File f) throws Exception {
         if (f.length() != a.size || !digest(f).equals(a.hash))
-            throw new IOException("Build checksum differs.");
+            throw new Rejected("Build checksum differs.");
         PackageInfo pi = ctx.getPackageManager().getPackageArchiveInfo(
             f.getPath(), PackageManager.GET_SIGNING_CERTIFICATES);
         if (pi == null || !pi.packageName.equals(a.id) || pi.getLongVersionCode() != a.code || !signed(a, pi))
-            throw new IOException("APK identity differs.");
+            throw new Rejected("APK identity differs.");
     }
 
     private static boolean signed(App a, PackageInfo pi) throws Exception {

@@ -5,151 +5,422 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.*;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
+import android.content.res.Configuration;
+import android.graphics.Color;
+import android.graphics.ColorMatrix;
+import android.graphics.ColorMatrixColorFilter;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.os.*;
 import android.provider.Settings;
+import android.text.SpannableString;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.RelativeSizeSpan;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.*;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import rikka.shizuku.Shizuku;
 
 public final class MainActivity extends Activity {
     private LinearLayout rows;
     private TextView status;
     private Button refresh;
     private Button updateAll;
-    private CheckBox updateAlerts;
+    private Button saveFiles;
+    private TextView saveNote;
+    private TextView alertNote;
+    private Switch updateAlerts;
+    /** Published builds that can be installed or saved, from the list on the screen. */
+    private final List<Updates.App> waiting = new ArrayList<>();
     private boolean showingAlertSettings;
     private long generation;
     private boolean checking;
     private boolean first = true;
     private boolean resumed;
     private String pending;
-    private String pendingExport;
     private ArrayList<String> pendingBatchExport;
-    private static final int SAVE_APK = 24;
     private static final int SAVE_APKS = 25;
-    static final String PUBLIC_TITLE = "YinYangEQ App Manager";
-    private static final int INK = 0xffedf3f7, AQUA = 0xff58d8c9, MUTED = 0xffb5c7ca;
+    static final String PUBLIC_TITLE = "YYEQ App Manager";
+    private static final String[] APPEARANCES = {"System", "Dark", "Light", "Mono", "Mono on White"};
+    // The same saved numbers as the other apps.
+    private static final int SYSTEM = Rules.SYSTEM, DARK = Rules.DARK, LIGHT = 7, MONO = 8, MONO_WHITE = 9;
+    // The website's page, panel, panel line, control line, text, second text and main button colors.
+    private int ground, panel, line, edge, ink, muted, main, onMain;
+    private boolean paper;
+    private int appearance;
+    private Button cancel;
+    private Button theme;
+    /** Large text or a narrow window puts side-by-side controls under each other. */
+    private boolean stacked;
+    private TextView amount;
+    // Survives a rotation or theme change, so the new screen can still cancel the download.
+    private static volatile Updates running;
+    private String preparing;
+    /** The rest of Update All. It outlives the screen, like the install it waits for. Main thread only. */
+    private static Batch batch;
+
+    private static final class Batch {
+        final ArrayList<Updates.App> left;
+        final int total;
+        final List<String> problems = new ArrayList<>();
+        int updated;
+
+        Batch(List<Updates.App> apps) {
+            left = new ArrayList<>(apps);
+            total = apps.size();
+        }
+    }
+    private Switch useShizuku;
+    private static final int ASK_SHIZUKU = 26;
+    private final Shizuku.OnRequestPermissionResultListener shizukuAnswer = (request, result) -> {
+        if (request == ASK_SHIZUKU) runOnUiThread(() -> setShizuku(result == PackageManager.PERMISSION_GRANTED,
+            Rules.shellNeeds(Rules.Shell.NOT_ALLOWED)));
+    };
+
+    private void readAppearance() {
+        SharedPreferences saved = getSharedPreferences("appearance", MODE_PRIVATE);
+        if (!saved.contains("theme"))
+            try {
+                PackageInfo app = getPackageManager().getPackageInfo(getPackageName(), 0);
+                saved.edit().putInt("theme", Rules.firstTheme(app.firstInstallTime, app.lastUpdateTime)).apply();
+            } catch (PackageManager.NameNotFoundException ignored) {}
+        appearance = Rules.theme(saved.getInt("theme", SYSTEM));
+        boolean night = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+            == Configuration.UI_MODE_NIGHT_YES;
+        int shown = appearance == SYSTEM ? night ? DARK : LIGHT : appearance;
+        int[] colors = shown == MONO
+            ? new int[]{0xff000000, 0xff000000, 0xff8c8c8c, 0xffffffff, 0xffffffff, 0xffe0e0e0, 0xffffffff, 0xff000000}
+            : shown == MONO_WHITE
+            ? new int[]{0xffffffff, 0xffffffff, 0xff6b6b6b, 0xff000000, 0xff000000, 0xff262626, 0xff000000, 0xffffffff}
+            : shown == LIGHT
+            ? new int[]{0xfff3f5f8, 0xfffafbfc, 0xffd8dadf, 0xffbcc0c6, 0xff131722, 0xff4a5262, 0xff3e4859, 0xffffffff}
+            : new int[]{0xff090b10, 0xff17181d, 0xff24262a, 0xff3a3c40, 0xfff1f3f7, 0xffa8afbd, 0xffd9dee8, 0xff12161e};
+        ground = colors[0]; panel = colors[1]; line = colors[2]; edge = colors[3];
+        ink = colors[4]; muted = colors[5]; main = colors[6]; onMain = colors[7];
+        paper = shown == LIGHT || shown == MONO_WHITE;
+    }
+
+    private void chooseAppearance() {
+        new AlertDialog.Builder(this, dialogTheme()).setTitle("Theme")
+            .setSingleChoiceItems(APPEARANCES, appearance - SYSTEM, (dialog, choice) -> {
+                getSharedPreferences("appearance", MODE_PRIVATE).edit().putInt("theme", choice + SYSTEM).apply();
+                dialog.dismiss();
+                if (choice + SYSTEM != appearance) recreate();
+            })
+            .setNegativeButton("Cancel", null).show();
+    }
+
+    private int dialogTheme() {
+        return paper ? android.R.style.Theme_Material_Light_Dialog_Alert
+            : android.R.style.Theme_Material_Dialog_Alert;
+    }
+
+    /** A solid button for the main action. Every other action is a quiet outlined button. */
+    private Button button(String text, boolean primary, Runnable action) {
+        Button button = new Button(this, null, 0);
+        button.setText(text);
+        button.setAllCaps(false);
+        button.setTextSize(15);
+        button.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        button.setGravity(Gravity.CENTER);
+        button.setFocusable(true);
+        button.setClickable(true);
+        button.setMinHeight(dp(48));
+        button.setPadding(dp(16), dp(10), dp(16), dp(10));
+        button.setTextColor(new ColorStateList(new int[][]{{-android.R.attr.state_enabled}, {}},
+            new int[]{muted, primary ? onMain : ink}));
+        StateListDrawable shape = new StateListDrawable();
+        shape.addState(new int[]{-android.R.attr.state_enabled}, box(Color.TRANSPARENT, line, 1, 10));
+        shape.addState(new int[]{android.R.attr.state_focused}, box(primary ? main : panel, primary ? muted : ink, 3, 10));
+        shape.addState(new int[]{}, box(primary ? main : Color.TRANSPARENT, primary ? main : edge, 1, 10));
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33808080), shape, null));
+        button.setOnClickListener(v -> action.run());
+        return button;
+    }
+
+    private GradientDrawable box(int fill, int stroke, int width, int radius) {
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(fill);
+        shape.setCornerRadius(dp(radius));
+        shape.setStroke(dp(width), stroke);
+        return shape;
+    }
+
+    private LinearLayout card() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(box(panel, line, 1, 16));
+        card.setPadding(dp(16), dp(14), dp(16), dp(14));
+        return card;
+    }
+
+    private static LinearLayout.LayoutParams below(int margin) {
+        LinearLayout.LayoutParams place = new LinearLayout.LayoutParams(-1, -2);
+        place.topMargin = margin;
+        return place;
+    }
 
     public void onCreate(Bundle saved) {
         super.onCreate(saved);
         if (saved != null) {
             pending=saved.getString("permission_build");
-            pendingExport=saved.getString("export_build");
             pendingBatchExport=saved.getStringArrayList("export_batch");
         }
+        Shizuku.addRequestPermissionResultListener(shizukuAnswer);
+        readAppearance();
+        getWindow().setStatusBarColor(ground);
+        getWindow().setNavigationBarColor(ground);
+        getWindow().getDecorView().setSystemUiVisibility(paper
+            ? View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR : 0);
         LinearLayout screen = new LinearLayout(this);
         screen.setOrientation(LinearLayout.VERTICAL);
-        screen.setBackgroundColor(0xff080d0f);
+        screen.setBackgroundColor(ground);
         screen.setOnApplyWindowInsetsListener((v, insets) -> {
             v.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
                 insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
             return insets;
         });
-        addBuildLabel(screen);
         ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
         screen.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        // Wide windows keep a readable column in the middle.
+        FrameLayout centered = new FrameLayout(this);
+        scroll.addView(centered);
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
-        page.setPadding(dp(20), dp(4), dp(20), dp(24));
-        scroll.addView(page);
+        page.setPadding(dp(16), dp(12), dp(16), dp(24));
+        int available = getResources().getDisplayMetrics().widthPixels;
+        centered.addView(page, new FrameLayout.LayoutParams(Math.min(available, dp(640)), -2, Gravity.CENTER_HORIZONTAL));
         setContentView(screen);
+        Configuration window = getResources().getConfiguration();
+        stacked = window.fontScale >= 1.3f || window.screenWidthDp < 360;
         LinearLayout header = new LinearLayout(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
         ImageView logo = new ImageView(this);
         logo.setImageResource(R.drawable.brand_header);
-        header.addView(logo, dp(41), dp(41));
+        if (appearance >= MONO) {
+            ColorMatrix gray = new ColorMatrix();
+            gray.setSaturation(0);
+            logo.setColorFilter(new ColorMatrixColorFilter(gray));
+        }
+        header.addView(logo, dp(40), dp(40));
         String title = UpdateChannel.PRIVATE ? getApplicationInfo().loadLabel(getPackageManager()).toString() : PUBLIC_TITLE;
-        TextView brand = label(title, 27, INK, true);
-        brand.setPadding(dp(10), 0, 0, 0);
-        header.addView(brand);
+        TextView brand = label(title, 24, ink, true);
+        brand.setAccessibilityHeading(true);
+        brand.setPaddingRelative(dp(12), 0, 0, 0);
+        header.addView(brand, new LinearLayout.LayoutParams(0, -2, 1));
         page.addView(header);
-        addAlertControls(page);
-        status = label("Reading available builds…", 15, MUTED, false);
+        status = label("Reading available builds…", 15, muted, false);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        page.addView(status);
-        refresh = new Button(this);
-        refresh.setText("Check for updates");
-        refresh.setAllCaps(false);
-        refresh.setOnClickListener(v -> check(true));
-        if (UpdateChannel.PRIVATE) {
-            page.addView(refresh);
-        } else {
-            LinearLayout actions = new LinearLayout(this);
-            actions.addView(refresh, new LinearLayout.LayoutParams(0, -2, 1));
-            updateAll = new Button(this);
-            updateAll.setText("Save updates");
-            updateAll.setAllCaps(false);
-            updateAll.setEnabled(false);
-            actions.addView(updateAll, new LinearLayout.LayoutParams(0, -2, 1));
-            page.addView(actions);
-            page.addView(label("Save verified APK keeps the installer in Downloads or the folder you choose. "
-                + "Install update… opens Android’s installer.", 14, MUTED, false));
+        amount = label("", 14, muted, false);
+        amount.setVisibility(View.GONE);
+        LinearLayout progress = new LinearLayout(this);
+        progress.setOrientation(LinearLayout.VERTICAL);
+        progress.addView(status);
+        progress.addView(amount);
+        // Cancel takes the place of Check Again while something can be canceled.
+        refresh = button("Check Again", false, () -> check(true));
+        refresh.setContentDescription("Check for updates again");
+        cancel = button("Cancel", false, this::cancelTask);
+        FrameLayout action = new FrameLayout(this);
+        action.addView(refresh);
+        action.addView(cancel);
+        showCancel(running != null);
+        page.addView(beside(progress, action), below(dp(12)));
+        if (!UpdateChannel.PRIVATE) {
+            updateAll = button("Update All", true, this::updateAll);
+            updateAll.setVisibility(View.GONE);
+            page.addView(updateAll, below(dp(12)));
         }
         rows = new LinearLayout(this);
         rows.setOrientation(LinearLayout.VERTICAL);
         page.addView(rows);
+        TextView settings = label("Settings", 18, ink, true);
+        settings.setAccessibilityHeading(true);
+        page.addView(settings, below(dp(24)));
+        LinearLayout group = card();
+        group.setPadding(0, dp(4), 0, dp(4));
+        addAlertControls(group);
+        addDivider(group);
+        addShizukuControl(group);
+        addDivider(group);
         if (!UpdateChannel.PRIVATE) {
-            TextView installNote = label(
-                "App Manager checks each APK’s checksum, app ID, build number, "
-                    + "and Yin Yang EQ Lab signature. These checks help protect you if someone uploads "
-                    + "a tampered APK. We recommend updating only through App Manager. Direct downloads "
-                    + "from GitHub skip App Manager’s checks.\n\n"
-                    + "Android asks you to confirm each install. Play Protect may scan the app.",
-                14, MUTED, false);
-            installNote.setPadding(0, dp(16), 0, 0);
-            page.addView(installNote);
+            saveFiles = button("Choose", false, this::chooseFiles);
+            saveNote = new TextView(this);
+            group.addView(setting(saveNote, "Save APK Files", saveFiles));
+            showWaiting(false);
+            addDivider(group);
         }
+        theme = button(APPEARANCES[appearance - SYSTEM], false, this::chooseAppearance);
+        TextView look = new TextView(this);
+        look.setText("Theme");
+        group.addView(setting(look, "Theme", theme));
+        page.addView(group, below(dp(8)));
+        addBuildLabel(page);
+        if (!UpdateChannel.PRIVATE)
+            page.addView(label(
+                "App Manager checks each APK’s checksum, app ID, build number and Yin Yang EQ Lab signature. "
+                    + "Files downloaded from GitHub skip these checks. Android asks before the first install and can skip "
+                    + "the question for later updates. Canceling keeps the installed app.",
+                14, muted, false));
         Checks.schedule(this);
     }
 
     private void addBuildLabel(LinearLayout screen) {
         try {
             PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
-            TextView version = label("v" + info.versionName + " · Build " + info.getLongVersionCode(), 12, MUTED, false);
-            version.setGravity(Gravity.END);
-            version.setPaddingRelative(dp(20), dp(14), dp(20), 0);
-            screen.addView(version, -1, -2);
+            screen.addView(label(PUBLIC_TITLE + " v" + info.versionName + " · Build " + info.getLongVersionCode(), 14, muted, false), below(dp(16)));
         } catch (PackageManager.NameNotFoundException ignored) {}
     }
 
-    private void addAlertControls(LinearLayout page) {
-        LinearLayout controls = new LinearLayout(this);
-        controls.setOrientation(LinearLayout.VERTICAL);
-        CheckBox alerts = new CheckBox(this);
-        alerts.setText(UpdateChannel.PRIVATE ? "Update alerts" : "Enable/Disable Notifications for Update Alerts");
-        alerts.setMinHeight(dp(48));
-        updateAlerts = alerts;
-        showAlertSetting();
-        alerts.setOnCheckedChangeListener((button, enabled) -> {
+    /** A title with a quieter line under it, for one row in Settings. */
+    private CharSequence titled(String title, String detail) {
+        if (detail.isEmpty()) return title;
+        SpannableString text = new SpannableString(title + "\n" + detail);
+        int start = title.length() + 1;
+        text.setSpan(new RelativeSizeSpan(14f / 16), start, text.length(), 0);
+        text.setSpan(new ForegroundColorSpan(muted), start, text.length(), 0);
+        return text;
+    }
+
+    private void settingLook(TextView row) {
+        row.setTextSize(16);
+        row.setTextColor(new ColorStateList(new int[][]{{-android.R.attr.state_enabled}, {}}, new int[]{muted, ink}));
+        row.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        row.setMinHeight(dp(56));
+        row.setLineSpacing(dp(2), 1);
+        row.setPadding(dp(16), dp(8), dp(16), dp(8));
+        StateListDrawable shape = new StateListDrawable();
+        shape.addState(new int[]{android.R.attr.state_focused}, box(Color.TRANSPARENT, ink, 3, 10));
+        shape.addState(new int[]{}, box(Color.TRANSPARENT, Color.TRANSPARENT, 0, 10));
+        row.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33808080), shape, box(Color.WHITE, 0, 0, 10)));
+    }
+
+    /** A Settings row that opens a choice. Its button sits where the other rows have their switch. */
+    private LinearLayout setting(TextView text, String title, Button action) {
+        text.setTextSize(16);
+        text.setTextColor(ink);
+        text.setLineSpacing(dp(2), 1);
+        action.setContentDescription(title + ", " + action.getText());
+        LinearLayout row = beside(text, action);
+        row.setPadding(dp(16), dp(8), dp(16), dp(8));
+        return row;
+    }
+
+    private Switch settingSwitch() {
+        Switch setting = new Switch(this);
+        settingLook(setting);
+        setting.setSwitchPadding(dp(16));
+        ColorStateList knob = new ColorStateList(new int[][]{{android.R.attr.state_checked}, {}}, new int[]{main, muted});
+        setting.setThumbTintList(knob);
+        setting.setTrackTintList(knob);
+        return setting;
+    }
+
+    private void addDivider(LinearLayout group) {
+        View divider = new View(this);
+        divider.setBackgroundColor(line);
+        LinearLayout.LayoutParams place = new LinearLayout.LayoutParams(-1, Math.max(1, dp(1)));
+        place.setMargins(dp(16), 0, dp(16), 0);
+        group.addView(divider, place);
+    }
+
+    /** Text with its action at the end of the same line, or below it when there is no room. */
+    private LinearLayout beside(View text, View action) {
+        LinearLayout row = new LinearLayout(this);
+        if (stacked) {
+            row.setOrientation(LinearLayout.VERTICAL);
+            row.addView(text);
+            row.addView(action, below(dp(8)));
+            return row;
+        }
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.addView(text, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout.LayoutParams end = new LinearLayout.LayoutParams(-2, -2);
+        end.setMarginStart(dp(12));
+        row.addView(action, end);
+        return row;
+    }
+
+    private void showCancel(boolean shown) {
+        cancel.setVisibility(shown ? View.VISIBLE : View.GONE);
+        refresh.setVisibility(shown ? View.GONE : View.VISIBLE);
+    }
+
+    private void addShizukuControl(LinearLayout group) {
+        useShizuku = settingSwitch();
+        useShizuku.setOnClickListener(v -> {
+            if (!useShizuku.isChecked()) {
+                setShizuku(false, null);
+                return;
+            }
+            Rules.Shell state = Installs.shizuku(this);
+            if (state == Rules.Shell.NOT_ALLOWED) {
+                useShizuku.setChecked(false);
+                Shizuku.requestPermission(ASK_SHIZUKU);
+            } else setShizuku(state == Rules.Shell.READY, Rules.shellNeeds(state));
+        });
+        showShizuku();
+        group.addView(useShizuku);
+    }
+
+    private void showShizuku() {
+        boolean on = Installs.wantsShizuku(this);
+        useShizuku.setChecked(on);
+        useShizuku.setText(titled("Install with Shizuku", Rules.shellNote(on ? Installs.shizuku(this) : null)));
+    }
+
+    private void setShizuku(boolean on, String problem) {
+        if (isDestroyed()) return;
+        Installs.useShizuku(this, on);
+        showShizuku();
+        if (!on && problem != null) Toast.makeText(this, problem, Toast.LENGTH_LONG).show();
+    }
+
+    private void addAlertControls(LinearLayout group) {
+        updateAlerts = settingSwitch();
+        updateAlerts.setText(titled("Update Alerts", "Get a notification when a new build is ready."));
+        updateAlerts.setOnCheckedChangeListener((button, enabled) -> {
             if (showingAlertSettings) return;
             Set<String> selected = Checks.selectedApps(this);
             saveAlerts(enabled, enabled && selected != null && selected.isEmpty() ? null : selected);
         });
-        controls.addView(alerts);
+        group.addView(updateAlerts);
         if (!UpdateChannel.PRIVATE) {
-            Button apps = new Button(this, null, android.R.attr.borderlessButtonStyle);
-            apps.setAllCaps(false);
-            apps.setTextColor(AQUA);
-            apps.setText("Choose Which Apps Receive Update Notifications");
-            apps.setOnClickListener(v -> chooseAlertApps());
-            controls.addView(apps);
+            alertNote = new TextView(this);
+            group.addView(setting(alertNote, "Apps for Alerts", button("Choose", false, this::chooseAlertApps)));
         }
-        page.addView(controls);
+        showAlertSetting();
     }
 
     private void showAlertSetting() {
+        boolean on = Checks.alertsEnabled(this);
         showingAlertSettings = true;
-        updateAlerts.setChecked(Checks.alertsEnabled(this));
+        updateAlerts.setChecked(on);
         showingAlertSettings = false;
+        if (alertNote == null) return;
+        Set<String> selected = Checks.selectedApps(this);
+        List<String> names = new ArrayList<>();
+        if (selected != null) try {
+            for (Updates.App app : new Updates(this).apps.values())
+                if (selected.contains(app.id)) names.add(app.label);
+        } catch (Exception unreadable) {
+            names.clear();
+        }
+        alertNote.setText(titled("Apps for Alerts", !names.isEmpty() ? String.join(", ", names)
+            : on ? "Every installed app" : "Choose which apps you hear about."));
     }
 
     private void saveAlerts(boolean enabled, Set<String> apps) {
@@ -158,6 +429,15 @@ public final class MainActivity extends Activity {
         if (enabled && Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 9);
+    }
+
+    private boolean installed(String id) {
+        try {
+            getPackageManager().getPackageInfo(id, 0);
+            return true;
+        } catch (PackageManager.NameNotFoundException absent) {
+            return false;
+        }
     }
 
     private void chooseAlertApps() {
@@ -169,17 +449,19 @@ public final class MainActivity extends Activity {
             return;
         }
         Set<String> saved = Checks.selectedApps(this);
-        Set<String> choices = new HashSet<>();
+        Set<String> choices = new HashSet<>(), installed = new HashSet<>();
         CharSequence[] labels = new CharSequence[apps.size()];
         boolean[] checked = new boolean[apps.size()];
         for (int i = 0; i < apps.size(); i++) {
             Updates.App app = apps.get(i);
-            labels[i] = app.label;
-            checked[i] = saved == null ? Checks.alertsEnabled(this) : saved.contains(app.id);
+            boolean here = installed(app.id);
+            if (here) installed.add(app.id);
+            labels[i] = here ? app.label : app.label + " (not installed)";
+            checked[i] = saved == null ? here && Checks.alertsEnabled(this) : saved.contains(app.id);
             if (checked[i]) choices.add(app.id);
         }
-        new AlertDialog.Builder(this)
-            .setTitle("Notify me about")
+        new AlertDialog.Builder(this, dialogTheme())
+            .setTitle("Apps for Alerts")
             .setMultiChoiceItems(labels, checked, (dialog, index, enabled) -> {
                 String id = apps.get(index).id;
                 if (enabled) choices.add(id);
@@ -187,24 +469,35 @@ public final class MainActivity extends Activity {
             })
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Save", (dialog, button) ->
-                saveAlerts(!choices.isEmpty(), choices.size() == apps.size() ? null : choices))
+                // Exactly the installed apps means every installed app, so one installed later is included.
+                saveAlerts(!choices.isEmpty(), choices.equals(installed) ? null : choices))
             .show();
     }
     protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
-        out.putString("permission_build",pending);
-        out.putString("export_build",pendingExport);
+        // After a rotation, the new screen opens the installer once the download that is still running is verified.
+        out.putString("permission_build",pending==null && isChangingConfigurations()?preparing:pending);
         out.putStringArrayList("export_batch", pendingBatchExport);
     }
     protected void onResume() {
         super.onResume();
         resumed=true;
+        showShizuku();
+        Installs.show(this);
+        if (Installs.current() != null) {
+            showInstalling(Installs.current(), Installs.cancelable());
+            // Android can rebuild this screen during an install.
+            long sequence=generation;
+            if(rows.getChildCount()==0)Updates.worker.execute(()->showLast(sequence));
+            return;
+        }
         long last=getPreferences(MODE_PRIVATE).getLong("checked",0);
         check(UpdateChannel.PRIVATE || first || System.currentTimeMillis()-last>60000);
         first=false;
     }
     protected void onPause() {
         resumed=false;
+        Installs.hide(this);
         if(UpdateChannel.PRIVATE) {
             generation++;
             checking=false;
@@ -215,49 +508,158 @@ public final class MainActivity extends Activity {
     private void setBusy(boolean busy) {
         checking=busy;
         refresh.setEnabled(!busy);
-        if (!UpdateChannel.PRIVATE && busy) updateAll.setEnabled(false);
+        if (busy) {
+            // The list keeps its place, so Settings does not move while something runs.
+            freeze(rows);
+            if (updateAll != null) updateAll.setEnabled(false);
+            showWaiting(false);
+        } else {
+            running = null;
+            preparing = null;
+            showCancel(false);
+            amount.setVisibility(View.GONE);
+            theme.setEnabled(true);
+        }
+    }
+
+    private static void freeze(ViewGroup group) {
+        for (int i = 0; i < group.getChildCount(); i++) {
+            View child = group.getChildAt(i);
+            if (child instanceof ViewGroup) freeze((ViewGroup) child);
+            else if (child instanceof Button) child.setEnabled(false);
+        }
+    }
+
+    /** Announces a step once. */
+    private void step(String text) {
+        amount.setVisibility(View.GONE);
+        if (!text.contentEquals(status.getText())) status.setText(text);
+    }
+
+    /** Shows download progress for one task and lets the listener stop it. */
+    private Updates downloader(long sequence) throws Exception {
+        Updates[] self = new Updates[1];
+        self[0] = new Updates(this, new Updates.Progress() {
+            private void post(Runnable change) {
+                runOnUiThread(() -> {
+                    if (!isDestroyed() && sequence == generation && running == self[0]) change.run();
+                });
+            }
+            @Override public void show(String text) { post(() -> step(text)); }
+            @Override public void amount(String text) {
+                post(() -> {
+                    amount.setText(text);
+                    amount.setVisibility(View.VISIBLE);
+                });
+            }
+        });
+        runOnUiThread(() -> {
+            if (isDestroyed() || sequence != generation) return;
+            running = self[0];
+            cancel.setEnabled(true);
+            showCancel(true);
+            // A theme change rebuilds the screen.
+            theme.setEnabled(false);
+        });
+        return self[0];
+    }
+
+    private void cancelTask() {
+        if (Installs.current() != null) {
+            // Android reports a canceled install. If it is already gone, say so here.
+            if (!Installs.cancel(this)) finishInstall("The install has already finished or stopped. Check for updates.", Rules.Step.STOPPED);
+        } else cancelDownload();
+    }
+
+    private void cancelDownload() {
+        Updates task = running;
+        if (task == null) return;
+        cancel.setEnabled(false);
+        step("Canceling…");
+        running = null;
+        preparing = pending = null;
+        task.cancel();
     }
     private void check(boolean online) {
         if(checking)return;
         long sequence=++generation;
         setBusy(true);
-        rows.removeAllViews();
-        status.setText("Checking for updates…");
+        boolean empty=rows.getChildCount()==0;
+        status.setText(running==null?"Checking for updates…":"Finishing the download…");
         Updates.worker.execute(()->{
+            if(empty && online)showLast(sequence);
             try {
                 Updates u=new Updates(this);
                 String summary=UpdateChannel.CAPTION;
+                boolean reached=online;
                 try {u.load(UpdateChannel.PRIVATE || online);}
                 catch(Exception offline) {
                     if(UpdateChannel.PRIVATE)throw offline;
-                    u=new Updates(this);u.load(false);summary=UpdateChannel.OFFLINE;
+                    u=new Updates(this);u.load(false);summary=UpdateChannel.OFFLINE;reached=false;
                 }
                 Updates ready=u;
-                String note=summary;
+                if(reached)Checks.notifyReady(this,u,false);
+                String note=reached || !online ? updateCount(u) : summary;
+                boolean fresh=reached;
                 runOnUiThread(()->{
                     if(isDestroyed() || sequence!=generation)return;
                     setBusy(false);status.setText(note);display(ready,true);
-                    if(online)getPreferences(MODE_PRIVATE).edit().putLong("checked",System.currentTimeMillis()).apply();
+                    // A failed check is tried again the next time the app opens.
+                    if(fresh)getPreferences(MODE_PRIVATE).edit().putLong("checked",System.currentTimeMillis()).apply();
                     if(pending!=null && resumed)resumeInstall(ready);
+                    else if(pending==null && batch!=null){batch=null;display(ready,true);}
                 });
             }catch(Exception e){runOnUiThread(()->{
                 if(isDestroyed() || sequence!=generation)return;
-                pending=null;setBusy(false);rows.removeAllViews();
+                pending=null;batch=null;setBusy(false);rows.removeAllViews();
+                if(updateAll!=null)updateAll.setVisibility(View.GONE);
                 status.setText(UpdateChannel.OFFLINE);
             });}
         });
     }
+    /** Shows the last checked list while a check or an install runs, so the page does not jump when it finishes. Runs on the worker. */
+    private void showLast(long sequence) {
+        if(UpdateChannel.PRIVATE)return;
+        try {
+            Updates last=new Updates(this);
+            last.load(false);
+            boolean published=false;
+            for(Updates.App a:last.apps.values())published|=a.hash!=null;
+            if(!published)return;
+            runOnUiThread(()->{
+                if(!isDestroyed() && sequence==generation && checking && rows.getChildCount()==0)display(last,false);
+            });
+        }catch(Exception unreadable){
+            // The check or install shows its own result.
+        }
+    }
+
+    private static String updateCount(Updates u) {
+        int waiting=0,troubled=0;
+        for(Updates.App a:u.apps.values()) {
+            if(a.troubled)troubled++;
+            if(a.hash==null)return UpdateChannel.CAPTION;
+            if(a.installed!=null && a.wanted() && a.problem==null)waiting++;
+        }
+        return Rules.summary(waiting,troubled);
+    }
+
     private void prepare(Updates.App selected) {
         long sequence=++generation;
-        setBusy(true);rows.removeAllViews();
-        status.setText("Verifying "+selected.label+"…");
+        setBusy(true);
+        preparing=selected.hash;
+        status.setText((selected.ready?"Verifying ":"Downloading ")+selected.label+"…");
         Updates.worker.execute(()->{
+            String problem="Couldn’t download "+selected.label+". Check your connection and try again.";
             try {
-                Updates u=new Updates(this);
+                Updates u=downloader(sequence);
                 u.load(UpdateChannel.PRIVATE || !selected.ready);
                 Updates.App current=u.apps.get(selected.id);
-                if(current==null || !selected.hash.equals(current.hash) || !current.wanted() || current.problem!=null)
+                if(current==null || !selected.hash.equals(current.hash) || !current.wanted() || current.problem!=null) {
+                    problem="A different build of "+selected.label+" is available now. Check the version and try again.";
                     throw new java.io.IOException();
+                }
+                if(u.canceled())throw new Updates.Canceled();
                 if(!current.ready){
                     if (UpdateChannel.PRIVATE) u.download(current);
                     else u.stageVerified(current);
@@ -265,81 +667,222 @@ public final class MainActivity extends Activity {
                 }
                 runOnUiThread(()->{
                     if(isDestroyed() || sequence!=generation)return;
-                    setBusy(false);status.setText("Verified "+current.label);display(u,true);
-                    if(resumed)install(current);
+                    // Cancel and this step both run on the main thread, so a tap cannot come between them.
+                    Rules.Next next=Rules.afterVerifying(u.canceled(),resumed);
+                    if(next==Rules.Next.STOP){
+                        settle(sequence,"Canceled. "+current.label+" was not installed.",Rules.Step.CANCELED);
+                        return;
+                    }
+                    setBusy(false);display(u,true);
+                    status.setText(next==Rules.Next.INSTALL?"Verified "+current.label:current.label+" is downloaded and verified. Tap Install to continue.");
+                    if(next==Rules.Next.INSTALL)install(current);
+                    // Update All goes on when the listener comes back.
+                    else if(batch!=null)pending=current.hash;
                 });
-            }catch(Exception error){runOnUiThread(()->{
-                if(isDestroyed() || sequence!=generation)return;
-                setBusy(false);status.setText("Could not verify this update. Check your connection and refresh.");
-            });}
+            }catch(Updates.Canceled stopped){
+                settle(sequence,"Download canceled. Nothing was changed.",Rules.Step.CANCELED);
+            }catch(Updates.Rejected different){
+                settle(sequence,selected.label+" was not installed. The download did not match the release’s checksum, app ID, build number or signature.",Rules.Step.FAILED);
+            }catch(Exception error){
+                settle(sequence,problem,Rules.Step.FAILED);
+            }
+        });
+    }
+
+    /** Puts the last known list back after a failed or canceled download, so it can be tried again. Runs on the worker. */
+    private void showSaved(long sequence, String message) {
+        Updates known=null;
+        if(!UpdateChannel.PRIVATE)try {
+            known=new Updates(this);
+            known.load(false);
+        }catch(Exception unreadable){known=null;}
+        Updates list=known;
+        runOnUiThread(()->{
+            if(isDestroyed() || sequence!=generation)return;
+            setBusy(false);
+            if(list!=null)display(list,true);
+            status.setText(message);
         });
     }
     private void display(Updates u, boolean interactive) {
         rows.removeAllViews();
-        ArrayList<String> pendingUpdates = new ArrayList<>();
-        for (Updates.App a : u.apps.values()) {
+        waiting.clear();
+        List<Updates.App> apps = new ArrayList<>(u.apps.values());
+        // Waiting updates come first. App Manager itself comes last when it needs nothing.
+        if (!UpdateChannel.PRIVATE)
+            Collections.sort(apps, (a, b) -> Integer.compare(place(a), place(b)));
+        int updates = updates(apps).size();
+        if (updateAll != null) {
+            updateAll.setVisibility(updates > 1 || batch != null ? View.VISIBLE : View.GONE);
+            updateAll.setText(batch == null ? "Update All" : "Updating " + (batch.total - batch.left.size()) + " of " + batch.total);
+            updateAll.setEnabled(interactive && batch == null);
+        }
+        boolean mainAction = updateAll == null || updateAll.getVisibility() == View.GONE;
+        for (Updates.App a : apps) {
             if (UpdateChannel.PRIVATE && a.id.equals(getPackageName()) && !a.wanted() && a.problem == null)
                 continue;
-            LinearLayout card = new LinearLayout(this);
-            card.setOrientation(LinearLayout.VERTICAL);
-            GradientDrawable shape = new GradientDrawable();
-            shape.setColor(0xff101d20);
-            shape.setCornerRadius(dp(12));
-            shape.setStroke(dp(1), 0xff30484b);
-            card.setBackground(shape);
-            card.setPadding(dp(16), dp(10), dp(16), dp(10));
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-            lp.topMargin = dp(10);
-            rows.addView(card, lp);
-            card.addView(label(a.label, 19, INK, true));
+            LinearLayout about = new LinearLayout(this);
+            about.setOrientation(LinearLayout.VERTICAL);
+            TextView name = label(a.label, 18, ink, true);
+            name.setAccessibilityHeading(true);
+            about.addView(name);
             String launcherLabel = a.installedLauncherLabel == null ? a.launcherLabel : a.installedLauncherLabel;
-            if (!UpdateChannel.PRIVATE && !launcherLabel.isEmpty()) {
-                TextView installedName = label("Installed app name · " + launcherLabel, 14, MUTED, false);
-                installedName.setPadding(0, dp(2), 0, dp(4));
-                card.addView(installedName);
-            }
-            card.addView(
-                label(a.installed == null ? "Not installed" : "Installed " + a.installed, 14, MUTED, false));
-            Uri saved = !UpdateChannel.PRIVATE && a.wanted() && a.problem == null ? Downloads.savedFile(this, a) : null;
+            if (!UpdateChannel.PRIVATE && !launcherLabel.isEmpty() && !launcherLabel.equals(a.label))
+                about.addView(label("App name on this phone: " + launcherLabel, 14, muted, false));
+            about.addView(
+                label(a.installed == null ? "Not installed" : "Installed: " + a.installed, 14, muted, false));
+            boolean offered = a.wanted() && a.problem == null;
+            Uri saved = !UpdateChannel.PRIVATE && offered ? Downloads.savedFile(this, a) : null;
             String text = a.problem != null ? a.problem
                 : a.current                 ? "Up to date"
                 : a.hash == null            ? "Waiting for a published build"
-                                 : (a.patched ? "Patched and verified " : a.ready || saved != null ? "Downloaded and verified " : "Available ")
+                                 : (a.patched ? "Patched and verified: " : a.ready || saved != null ? "Downloaded and verified: " : "Available: ")
                                     + Updates.displayVersion(a.version, a.code);
-            card.addView(label(text, 14, AQUA, false));
-            if (a.wanted() && a.problem == null) {
-                Button b = new Button(this);
-                b.setAllCaps(false);
-                b.setText(UpdateChannel.PRIVATE
-                    ? (!a.ready ? "Download and install" : a.installed == null ? "Install" : "Install update")
-                    : a.installed == null ? "Install…" : "Install update…");
-                b.setEnabled(interactive);
-                b.setOnClickListener(v -> prepare(a));
-                if (!UpdateChannel.PRIVATE && a.installed != null && saved == null)
-                    pendingUpdates.add(a.hash);
-                card.addView(b);
-                if (!UpdateChannel.PRIVATE) {
-                    Button save = new Button(this);
-                    save.setAllCaps(false);
-                    save.setText(saved == null ? "Save verified APK" : "Open download folder");
-                    save.setEnabled(interactive);
-                    save.setOnClickListener(v -> downloadUpdate(a, saved));
-                    card.addView(save);
+            about.addView(label(text, 14, ink, true));
+            Button launch = null;
+            if (!UpdateChannel.PRIVATE && a.launchable && !getPackageName().equals(a.id)) {
+                launch = button("Open App", false, () -> launchInstalled(a));
+                launch.setContentDescription("Open App, " + a.label);
+                launch.setEnabled(interactive);
+            }
+            LinearLayout card = card();
+            rows.addView(card, below(dp(12)));
+            if (!offered) {
+                card.addView(launch == null ? about : beside(about, launch));
+                continue;
+            }
+            waiting.add(a);
+            card.addView(about);
+            Button install = button(UpdateChannel.PRIVATE
+                ? (!a.ready ? "Download and Install" : a.installed == null ? "Install" : "Install Update")
+                : a.installed == null ? "Install" : "Install Update", mainAction, () -> {
+                batch = null;
+                prepare(a);
+            });
+            mainAction = false;
+            install.setEnabled(interactive);
+            install.setContentDescription(install.getText() + ", " + a.label);
+            LinearLayout actions = new LinearLayout(this);
+            actions.setOrientation(stacked ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+            actions.addView(install, stacked ? below(0) : new LinearLayout.LayoutParams(0, -1, 1));
+            if (launch != null) {
+                LinearLayout.LayoutParams next = stacked ? below(dp(8)) : new LinearLayout.LayoutParams(0, -1, 1);
+                if (!stacked) next.setMarginStart(dp(8));
+                actions.addView(launch, next);
+            }
+            card.addView(actions, below(dp(10)));
+        }
+        showWaiting(interactive);
+    }
+
+    private static boolean hasUpdate(Updates.App app) {
+        return app.installed != null && app.wanted() && app.problem == null;
+    }
+
+    private static List<Updates.App> updates(List<Updates.App> apps) {
+        List<Updates.App> found = new ArrayList<>();
+        for (Updates.App app : apps)
+            if (hasUpdate(app)) found.add(app);
+        return found;
+    }
+
+    private int place(Updates.App app) {
+        return Rules.place(hasUpdate(app), app.id.equals(getPackageName()));
+    }
+
+    /** Installs every waiting update in the order of the list. App Manager is last, because updating it closes it. */
+    private void updateAll() {
+        batch = new Batch(updates(waiting));
+        prepare(batch.left.remove(0));
+    }
+
+    /** One install ended. Update All goes on with the next app, unless this one was stopped. */
+    private void settle(long sequence, String message, Rules.Step step) {
+        runOnUiThread(() -> {
+            if (isDestroyed() || sequence != generation) return;
+            Batch all = batch;
+            if (all == null) {
+                Updates.worker.execute(() -> showSaved(sequence, message));
+                return;
+            }
+            if (step == Rules.Step.DONE) all.updated++;
+            else if (step != Rules.Step.CANCELED) all.problems.add(message);
+            if (step == Rules.Step.DONE || step == Rules.Step.FAILED) {
+                if (!all.left.isEmpty()) {
+                    Updates.App next = all.left.remove(0);
+                    Updates.worker.execute(() -> showNext(sequence, next));
+                    return;
                 }
             }
-            if (!UpdateChannel.PRIVATE && a.launchable && !getPackageName().equals(a.id)) {
-                Button launch = new Button(this);
-                launch.setAllCaps(false);
-                launch.setText("Launch app");
-                launch.setMinHeight(dp(48));
-                launch.setContentDescription("Launch app, " + a.label);
-                launch.setOnClickListener(v -> launchInstalled(a));
-                card.addView(launch);
+            batch = null;
+            String result = Rules.batchResult(all.updated, all.total, step == Rules.Step.CANCELED, all.problems);
+            Updates.worker.execute(() -> showSaved(sequence, result));
+        });
+    }
+
+    /** Shows what the last install changed, then starts the next one. Runs on the worker. */
+    private void showNext(long sequence, Updates.App next) {
+        Updates known = null;
+        try {
+            known = new Updates(this);
+            known.load(false);
+        } catch (Exception unreadable) {
+            known = null;
+        }
+        Updates list = known;
+        runOnUiThread(() -> {
+            if (isDestroyed() || sequence != generation) return;
+            if (list != null) display(list, false);
+            prepare(next);
+        });
+    }
+
+    /** Saving a file is for later or for another phone, so it is one row in Settings instead of a button on every card. */
+    private void showWaiting(boolean interactive) {
+        if (saveFiles == null) return;
+        saveFiles.setEnabled(interactive && !waiting.isEmpty());
+        saveNote.setText(titled("Save APK Files", waiting.isEmpty()
+            ? "No new builds to save." : "Keep verified installers in Downloads."));
+    }
+
+    private void chooseFiles() {
+        List<Updates.App> apps = new ArrayList<>(waiting);
+        CharSequence[] labels = new CharSequence[apps.size()];
+        boolean[] checked = new boolean[apps.size()];
+        Updates.App stored = null;
+        Uri place = null;
+        for (int i = 0; i < apps.size(); i++) {
+            Updates.App app = apps.get(i);
+            Uri saved = Downloads.savedFile(this, app);
+            labels[i] = saved == null ? app.label : app.label + " (saved)";
+            checked[i] = saved == null;
+            if (saved != null) {
+                stored = app;
+                place = saved;
             }
         }
-        if (!UpdateChannel.PRIVATE) {
-            updateAll.setEnabled(interactive && !pendingUpdates.isEmpty());
-            updateAll.setOnClickListener(v -> downloadAll(pendingUpdates));
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this, dialogTheme()).setTitle("Save APK Files")
+            .setMultiChoiceItems(labels, checked, (view, index, on) -> checked[index] = on)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Save", (view, button) -> {
+                ArrayList<String> hashes = new ArrayList<>();
+                for (int i = 0; i < checked.length; i++)
+                    if (checked[i]) hashes.add(apps.get(i).hash);
+                if (!hashes.isEmpty()) saveFiles(hashes);
+            });
+        if (stored != null) {
+            Updates.App app = stored;
+            Uri saved = place;
+            dialog.setNeutralButton("Open Folder", (view, button) -> openFolder(app, saved));
+        }
+        dialog.show();
+    }
+
+    private void openFolder(Updates.App app, Uri saved) {
+        try {
+            Downloads.openFolder(this, app, saved);
+        } catch (ActivityNotFoundException | SecurityException e) {
+            status.setText("Android could not open the Downloads folder.");
         }
     }
 
@@ -354,9 +897,9 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void downloadAll(ArrayList<String> hashes) {
+    private void saveFiles(ArrayList<String> hashes) {
         if (Build.VERSION.SDK_INT >= 29) {
-            saveDownloads(hashes, null, false);
+            saveDownloads(hashes, null);
             return;
         }
         try {
@@ -367,60 +910,41 @@ public final class MainActivity extends Activity {
             status.setText("Android Files could not open a folder picker.");
         }
     }
-    private void downloadUpdate(Updates.App app, Uri saved) {
-        try {
-            if (saved != null) {
-                Downloads.openFolder(this, app, saved);
-                return;
-            }
-            if (Build.VERSION.SDK_INT < 29) {
-                pendingExport = app.hash;
-                startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
-                    .addCategory(Intent.CATEGORY_OPENABLE).setType(Downloads.MIME)
-                    .putExtra(Intent.EXTRA_TITLE, Downloads.fileName(app)), SAVE_APK);
-            } else {
-                saveDownloads(Collections.singletonList(app.hash), null, false);
-            }
-        } catch (ActivityNotFoundException | SecurityException e) {
-            status.setText("Android Downloads is unavailable. Check your device settings and try again.");
-        }
-    }
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (UpdateChannel.PRIVATE) return;
-        if (request == SAVE_APK) {
-            String hash = pendingExport;
-            pendingExport = null;
-            if (hash != null && result == RESULT_OK && data != null && data.getData() != null)
-                saveDownloads(Collections.singletonList(hash), data.getData(), false);
-        } else if (request == SAVE_APKS) {
+        if (request == SAVE_APKS) {
             ArrayList<String> hashes = pendingBatchExport;
             pendingBatchExport = null;
             if (hashes != null && result == RESULT_OK && data != null && data.getData() != null)
-                saveDownloads(hashes, data.getData(), true);
+                saveDownloads(hashes, data.getData());
         }
     }
-    private void saveDownloads(List<String> hashes, Uri destination, boolean folder) {
+    private void saveDownloads(List<String> hashes, Uri folder) {
         long sequence = ++generation;
         setBusy(true);
-        rows.removeAllViews();
         status.setText("Downloading and verifying…");
         Updates.worker.execute(() -> {
             try {
-                Updates updates = new Updates(this);
+                Updates updates = downloader(sequence);
                 updates.load(false);
                 int saved = 0;
+                boolean stop = false;
                 for (Updates.App app : updates.apps.values()) {
                     if (!hashes.contains(app.hash) || !app.wanted() || app.problem != null) continue;
                     try {
                         if (Downloads.savedFile(this, app) == null)
-                            Downloads.save(this, updates, app, destination, folder);
+                            Downloads.save(this, updates, app, folder);
                         saved++;
+                    } catch (Updates.Canceled stopped) {
+                        stop = true;
+                        break;
                     } catch (Exception ignored) {
                         // A failed download remains available for retry.
                     }
                 }
-                String result = downloadResult(saved, hashes.size());
+                String result = stop ? "Download canceled." + (saved > 0 ? " Saved " + saved + " of " + hashes.size() + " files." : " Nothing was saved.")
+                    : downloadResult(saved, hashes.size());
                 runOnUiThread(() -> {
                     if (isDestroyed() || sequence != generation) return;
                     setBusy(false);
@@ -428,22 +952,117 @@ public final class MainActivity extends Activity {
                     status.setText(result);
                 });
             } catch (Exception e) {
-                runOnUiThread(() -> {
-                    if (isDestroyed() || sequence != generation) return;
-                    setBusy(false);
-                    check(false);
-                });
+                showSaved(sequence, "No files were saved. Check your connection and try again.");
             }
         });
     }
 
     private static String downloadResult(int saved, int wanted) {
-        if (saved == 0) return "No updates were saved. Check for updates and try again.";
-        if (saved < wanted) return "Saved " + saved + " of " + wanted + " updates. Retry the remaining downloads.";
+        if (saved == 0) return "No files were saved. Check your connection and try again.";
+        if (saved < wanted) return "Saved " + saved + " of " + wanted + " files. Try the others again.";
         return (saved == 1 ? "Verified APK saved." : saved + " verified APKs saved.")
-            + " Use Open download folder to find a saved APK.";
+            + " Open Save APK Files to find the folder.";
     }
+    /** Shizuku installs when the listener chose it and it is ready. Otherwise Android's own installer service does. */
     private void install(Updates.App a) {
+        String missing = null;
+        if (Installs.wantsShizuku(this)) {
+            missing = Rules.shellNeeds(Installs.shizuku(this));
+            if (missing == null) {
+                startInstall(a, true);
+                return;
+            }
+            if (batch == null || batch.updated == 0) Toast.makeText(this, missing + " Android will install " + a.label + " instead.", Toast.LENGTH_LONG).show();
+        }
+        if (!getPackageManager().canRequestPackageInstalls()) {
+            try {
+                pending = a.hash;
+                startActivity(new Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())));
+            } catch (ActivityNotFoundException | SecurityException e) {
+                pending = null;
+                settle(generation, "Android could not open the setting that lets App Manager install apps.", Rules.Step.STOPPED);
+            }
+            return;
+        }
+        startInstall(a, false);
+    }
+
+    private void startInstall(Updates.App a, boolean shell) {
+        long sequence = ++generation;
+        Installs.begin(a.label);
+        showInstalling(a.label, !shell);
+        Updates.worker.execute(() -> {
+            try {
+                Updates updates = new Updates(this);
+                java.io.File apk = updates.file(a);
+                // Checked again right before Android gets the file.
+                updates.verify(a, apk);
+                if (shell) runOnUiThread(() -> Installs.shell(this, apk, a.label));
+                else try {
+                    Installs.direct(this, apk, a.id, a.label);
+                } catch (java.io.IOException | RuntimeException unavailable) {
+                    runOnUiThread(() -> {
+                        if (isDestroyed() || sequence != generation) return;
+                        // Android's install screen reports nothing back, so Update All cannot continue after it.
+                        batch = null;
+                        finishInstall("Opening Android’s installer for " + a.label + ".", Rules.Step.STOPPED);
+                        installScreen(a);
+                    });
+                }
+            } catch (Exception different) {
+                runOnUiThread(() -> {
+                    if (!isDestroyed() && sequence == generation)
+                        finishInstall(a.label + " was not installed. The saved file no longer matches the release.", Rules.Step.FAILED);
+                });
+            }
+        });
+    }
+
+    private void showInstalling(String label, boolean cancelable) {
+        setBusy(true);
+        theme.setEnabled(false);
+        status.setText("Installing " + label + "…");
+        cancel.setEnabled(true);
+        showCancel(cancelable);
+    }
+
+    /** Called while this screen is in front, with Android's question or with the result. */
+    void installed(Intent result) {
+        int code = result.getIntExtra(PackageInstaller.EXTRA_STATUS,
+            PackageInstaller.STATUS_FAILURE);
+        if (code == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+            ask(result.getParcelableExtra(Intent.EXTRA_INTENT));
+            return;
+        }
+        String failure = result.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
+        if (failure == null && code == PackageInstaller.STATUS_FAILURE_ABORTED) failure = "ABORTED";
+        finishInstall(Rules.installResult(result.getStringExtra(Installs.LABEL),
+            code == PackageInstaller.STATUS_SUCCESS, failure), Rules.step(code == PackageInstaller.STATUS_SUCCESS, failure));
+    }
+
+    private void ask(Intent question) {
+        try {
+            startActivity(question);
+        } catch (ActivityNotFoundException | SecurityException | NullPointerException e) {
+            Installs.cancel(this);
+            finishInstall("Android could not show its install question. Nothing was changed.", Rules.Step.STOPPED);
+        }
+    }
+
+    private void finishInstall(String message, Rules.Step step) {
+        Installs.finished();
+        long sequence = ++generation;
+        settle(sequence, message, step);
+    }
+
+    @Override protected void onDestroy() {
+        Shizuku.removeRequestPermissionResultListener(shizukuAnswer);
+        super.onDestroy();
+    }
+
+    /** Used only when Android's installer service is not available. */
+    private void installScreen(Updates.App a) {
         try {
             if (!getPackageManager().canRequestPackageInstalls()) {
                 pending = a.hash;
@@ -465,13 +1084,18 @@ public final class MainActivity extends Activity {
     private void resumeInstall(Updates u) {
         String hash = pending;
         pending = null;
-        if (!getPackageManager().canRequestPackageInstalls())
-            return;
-        for (Updates.App a : u.apps.values())
-            if (hash.equals(a.hash) && a.wanted() && a.ready && a.problem == null) {
-                install(a);
-                break;
+        String message = "This build is no longer waiting. Check the list and try again.";
+        if (!getPackageManager().canRequestPackageInstalls() && !Installs.wantsShizuku(this))
+            message = "Android needs your permission before App Manager can install apps. Tap Install to try again.";
+        else for (Updates.App a : u.apps.values())
+            if (hash.equals(a.hash) && a.wanted() && a.problem == null) {
+                if (a.ready) {
+                    install(a);
+                    return;
+                }
+                message = "The download did not finish. Tap Install to try again.";
             }
+        settle(generation, message, Rules.Step.STOPPED);
     }
     private int dp(int n) {
         return Math.round(n * getResources().getDisplayMetrics().density);
@@ -483,7 +1107,7 @@ public final class MainActivity extends Activity {
         v.setTextColor(color);
         v.setPadding(0, dp(3), 0, dp(3));
         if (bold)
-            v.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            v.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         return v;
     }
 }

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Cursors, selected choices and dialogs take their accent from here. All other colors are in PhoneAppearance.kt. -->
+<resources>
+    <style name="PhoneDark" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:colorAccent">#D9DEE8</item>
+        <item name="android:alertDialogTheme">@style/PhoneDarkDialog</item>
+    </style>
+    <style name="PhoneDarkDialog" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#D9DEE8</item>
+    </style>
+    <style name="PhoneLight" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">#3E4859</item>
+        <item name="android:alertDialogTheme">@style/PhoneLightDialog</item>
+    </style>
+    <style name="PhoneLightDialog" parent="@android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">#3E4859</item>
+    </style>
+    <style name="PhoneMono" parent="PhoneDark">
+        <item name="android:colorAccent">#FFFFFF</item>
+        <item name="android:alertDialogTheme">@style/PhoneMonoDialog</item>
+    </style>
+    <style name="PhoneMonoDialog" parent="PhoneDarkDialog">
+        <item name="android:colorAccent">#FFFFFF</item>
+    </style>
+    <style name="PhoneMonoWhite" parent="PhoneLight">
+        <item name="android:colorAccent">#000000</item>
+        <item name="android:alertDialogTheme">@style/PhoneMonoWhiteDialog</item>
+    </style>
+    <style name="PhoneMonoWhiteDialog" parent="PhoneLightDialog">
+        <item name="android:colorAccent">#000000</item>
+    </style>
+</resources>

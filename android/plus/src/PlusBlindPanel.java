@@ -23,6 +23,7 @@ final class PlusBlindPanel implements PlusBlindRound.Journal {
 
     PlusBlindPanel(PlusActivity host, SharedPreferences prefs) { this.host=host;this.prefs=prefs; }
     boolean active() { return prefs.contains(ROUND); }
+    boolean previewing() { return prefs.getBoolean(PREVIEW,false); }
     public void save(byte[] bytes) throws IOException {
         if(!prefs.edit().putString(ROUND,Base64.encodeToString(bytes,Base64.NO_WRAP)).commit())
             throw new IOException("The comparison could not be saved safely on this phone.");
@@ -49,7 +50,7 @@ final class PlusBlindPanel implements PlusBlindRound.Journal {
         if(LIVE.equals(value))return PlusBlindRound.Choice.device();
         boolean draft=EDITOR.equals(value);
         try {
-            JSONObject data=new JSONObject(draft?editor:value);
+            JSONObject data=PlusActivity.forDevice(new JSONObject(draft?editor:value),prefs.getBoolean("channelsSwapped",false));
             PlusPreset.Mode mode=PlusPreset.Mode.valueOf(data.getString("mode"));
             PlusPreset.Channel main=PlusPreset.parse(data.getString("shared"),false,30)[0];
             PlusPreset.Channel[] ears=mode==PlusPreset.Mode.LAYERED?
@@ -90,7 +91,7 @@ final class PlusBlindPanel implements PlusBlindRound.Journal {
             for (int i = 0; i < 2; i++) {
                 PlusPreset.Mode mode = fits.match[i].isEmpty() ? PlusPreset.Mode.SHARED : PlusPreset.Mode.LAYERED;
                 JSONObject preset = new JSONObject().put("name",fits.names[i]).put("mode",mode.name())
-                        .put("shared",fits.main[i]).put("match",fits.match[i]);
+                        .put("shared",fits.main[i]).put("match",fits.match[i]).put(PlusActivity.BY_EAR,true);
                 choice(preset.toString(), "");
                 edit.putString(sourceKey(i), preset.toString());
             }
@@ -135,11 +136,15 @@ final class PlusBlindPanel implements PlusBlindRound.Journal {
                         .put("mode",(layered?PlusPreset.Mode.LAYERED:PlusPreset.Mode.SHARED).name())
                         .put("shared",PlusPreset.file(main,30)).put("match",PlusPreset.file(match,20)).toString();
             }
-            final String chosen=payload;
-            new AlertDialog.Builder(host).setTitle("Save your choice")
-                    .setItems(new String[]{"On this phone","On 5K Plus"},(dialog,index)->end(()->host.saveAudition(chosen,index==1)))
-                    .setNegativeButton("Cancel",null).show();
+            saveAs(payload);
         }catch(IOException | JSONException error){host.blindMessage(error.getMessage());}
+    }
+
+    /** Restores the starting EQ first, so a canceled save never leaves the audition playing. */
+    private void saveAs(String payload){
+        new AlertDialog.Builder(host).setTitle("Save this EQ")
+                .setItems(new String[]{"On this phone","On 5K Plus"},(dialog,index)->end(()->host.saveAudition(payload,index==1)))
+                .setNegativeButton("Cancel",null).show();
     }
 
     private void button(LinearLayout parent,String label,boolean primary,boolean enabled,Runnable action){
@@ -155,14 +160,14 @@ final class PlusBlindPanel implements PlusBlindRound.Journal {
     }
     void render(LinearLayout body,boolean ready,boolean busy) {
         boolean preview=prefs.getBoolean(PREVIEW,false);
-        host.add(body,host.text(preview?"Preset preview":"Blind A/B",26,LabStyle.INK,true),8);
+        host.add(body,host.text(preview?"Preset Preview":"Blind Comparison",26,LabStyle.INK,true),8);
         String modeled="Estimates stereo PEQ level at 48 kHz and turns levels down to match. Hardware volume stays fixed.";
         String unchecked="Hardware volume stays fixed. The two EQs can have different playback levels.";
         if(!active() && preview){
             host.add(body,host.text(label(value(1)),19,LabStyle.INK,true),8);
             button(body,"Preview without saving",true,ready&&!busy,this::startPresetPreview);
         }else if(!active()){
-            host.add(body,host.text("Choose two EQs. The app shuffles their A and B labels for each round.",15,LabStyle.MUTED,false),8);
+            host.add(body,host.text("Choose two EQs. Their A and B labels are shuffled for each round.",15,LabStyle.MUTED,false),8);
             for(int i=0;i<2;i++){final int slot=i;button(body,"Source "+(i+1)+" · "+label(value(i)),false,!busy,()->select(slot));}
             Switch toggle=new Switch(host);toggle.setText("Loudness match");LabStyle.toggle(toggle);
             toggle.setChecked(prefs.getBoolean(MATCH,true));toggle.setEnabled(!busy);
@@ -180,7 +185,8 @@ final class PlusBlindPanel implements PlusBlindRound.Journal {
             PlusBlindRound state=read();
             if(preview){
                 host.add(body,host.text(label(value(1)),19,LabStyle.INK,true),8);
-                host.add(body,host.text("Temporary working EQ. End the preview to restore the starting EQ.",14,LabStyle.MUTED,false),8);
+                host.add(body,host.text(state.interrupted()?"This preview was interrupted, so the sound on your 5K Plus may be incomplete."
+                        :"Playing on your 5K Plus for now. Its saved presets are unchanged. End the preview to bring back the EQ you had.",14,LabStyle.MUTED,false),8);
             }else if(state.round.hidden()){
                 host.add(body,host.text("Play any track. Switch EQ while it keeps playing.",16,LabStyle.INK,false),8);
             }else{
@@ -191,7 +197,7 @@ final class PlusBlindPanel implements PlusBlindRound.Journal {
                 host.add(body,host.text("A · "+a+"\nB · "+b,16,LabStyle.INK,false),4);
             }
             if(!preview)host.add(body,host.text(state.levelMatched?"Loudness match on · "+modeled:unchecked,14,LabStyle.MUTED,false),8);
-            if(state.interrupted())host.add(body,host.text("An operation was interrupted. Reconnect the same Plus and restore its starting EQ.",15,LabStyle.MUTED,false),8);
+            if(state.interrupted())host.add(body,host.text("The last change was interrupted. Restore the EQ you had, with the same 5K Plus connected.",15,LabStyle.MUTED,false),8);
             else if(!preview){
                 CompanionPresetPicker.hear(body,state.playing(),ready&&!busy,this::hear);
                 if(state.round.hidden()){
@@ -202,14 +208,16 @@ final class PlusBlindPanel implements PlusBlindRound.Journal {
                     button(body,"Save your choice…",true,ready&&!busy,()->saveChoice(state));
                 }
             }
-            button(body,"End & restore",preview||state.round.hidden(),ready&&!busy,
+            if(preview && !state.interrupted())button(body,"Save this EQ…",false,ready&&!busy,()->saveAs(value(1)));
+            button(body,preview?"End Preview":"End & Restore",preview||state.round.hidden(),ready&&!busy,
                     prefs.getBoolean(PRESET_FLOW,false)?()->end(host::returnToPresets):this::end);
         }catch(IOException error){
             conflict=true;
             host.add(body,host.text("The saved round could not be read. You can keep the current device EQ.",15,LabStyle.MUTED,false),6);
         }
         if(!ready){
-            host.add(body,host.text("Connect your linked 5K Plus with firmware 1.0.3 or 1.0.4 to audition and restore EQs.",14,LabStyle.MUTED,false),8);
+            host.add(body,host.text(active()?"The EQ you had is saved on this phone. Reconnect the same 5K Plus to restore it."
+                    :host.eqBlocker()==null?"Wait for your 5K Plus.":host.eqBlocker(),14,LabStyle.MUTED,false),8);
             button(body,"Reconnect linked Plus",false,!busy,host::blindReconnect);
         }
         if(!notice.isEmpty() && !canContinueUnmatched)host.add(body,host.text(notice,14,LabStyle.MUTED,false),8);
@@ -252,7 +260,7 @@ final class PlusBlindPanel implements PlusBlindRound.Journal {
         new AlertDialog.Builder(host).setTitle("Keep the current device EQ?")
                 .setMessage("Close this round and discard its saved starting EQ. The hardware stays exactly as it is.")
                 .setNegativeButton("Cancel",null).setPositiveButton("Keep device EQ",(d,w)->{
-                    try{clear();conflict=false;notice="Round closed. Current device EQ kept.";host.refreshBlind();}
+                    try{clear();conflict=false;notice="Round closed. Current device EQ kept.";host.recheckDeviceEq();host.refreshBlind();}
                     catch(IOException e){host.blindMessage(e.getMessage());}
                 }).show();
     }

@@ -1,4 +1,4 @@
-// Export gain is calculated after fitting and never feeds the fit scores or Blind A/B.
+// Export gain is calculated after fitting and never feeds the fit scores or Blind Comparison.
 const EXPORT_RATES = [44100, 48000, 88200, 96000];
 const REFERENCE_RATE = 48000;
 const TARGET_HEADROOM = 2;
@@ -72,6 +72,46 @@ function peakAtRate(filters, rate) {
  return peak;
 }
 
+// The fitter counts boost from 20 Hz to 20 kHz. The export also makes room for boost outside that range, so recommendations count it too.
+function measureFitPeaks(result) {
+ if (result.exportPeaks) return;
+ const step = Math.log(REFERENCE_RATE / .2) / 4096;
+ const spectrum = filters => {
+   const level = cascade(filters.map(filter => ({...filter, type: filter.type || 'PK'})), REFERENCE_RATE);
+   return Float64Array.from({length: 4097}, (_, i) => level(.1 * Math.exp(step * i)));
+ };
+ const peakOf = (...parts) => {
+   let peak = 0;
+   for (let i = 0; i <= 4096; i++) peak = Math.max(peak, parts.reduce((sum, part) => sum + part[i], 0));
+   return peak;
+ };
+ const main = result.user.map(fit => spectrum(fit.filters));
+ const ears = result.matches.map(match => match.channels.map(ear => spectrum(ear.filters)));
+ for (const fit of result.ranked) fit.peak = Math.max(...ears[fit.mi].map(ear => peakOf(main[fit.ui], ear)));
+ const alone = result.options.map((option, i) => {
+   const loaded = result.user.findIndex(fit => fit.index === i);
+   return peakOf(loaded < 0 ? spectrum(option.filters) : main[loaded]);
+ });
+ const least = Math.min(...alone);
+ result.options.forEach((option, i) => {
+   option.labels = option.labels.filter(label => label !== 'Lower boost' && label !== 'Least preamp reduction');
+   if (alone[i] < least + .05) option.labels.push('Least preamp reduction');
+ });
+ result.exportPeaks = true;
+}
+
+function recommendFits(result, allowed) {
+ measureFitPeaks(result);
+ const fits = allowed.map(index => ({index, ...result.ranked[index]}));
+ fits.sort((a, b) => a.rms - b.rms || a.peak - b.peak || a.count - b.count);
+ const best = fits[0];
+ if (!best) return [-1, -1];
+ const [close] = fits.filter(fit => fit.rms <= best.rms + (result.windowDb ?? .15))
+   .sort((a, b) => a.peak - b.peak || a.rms - b.rms || a.count - b.count);
+ // Preamps move in 0.1 dB steps, so a smaller saving changes nothing.
+ return [best.index, best.peak - close.peak < .1 ? best.index : close.index];
+}
+
 const tenthsDown = db => Math.floor((db + 1e-8) * 10) / 10;
 const quantized = (value, steps) => Math.round(value * steps) / steps;
 
@@ -110,7 +150,7 @@ function planFitExport(mainBank, matchBanks, device) {
    throw Error('The 5K Plus supports 30 filters per side, including up to 20 Channel Match filters.');
  }
  if (device === 'phone' && count + (match?.reduce((n, bank) => n + bank.filters.length, 0) ?? 0) > 160) {
-   throw Error('Phone EQ accepts up to 160 filters.');
+   throw Error('PhoneEQ accepts up to 160 filters.');
  }
  const chains = [0, 1].map(i => ({
    filters: [...(main?.filters ?? []), ...(match?.[i].filters ?? [])],
@@ -121,7 +161,7 @@ function planFitExport(mainBank, matchBanks, device) {
  const change = (bank, db) => ({...bank, preamp: hardware ? quantized(bank.preamp + db, 10) : bank.preamp + db});
  let outputGain = 0, applied = 0;
  if (device === 'phone') {
-   if (shift < -60) throw Error('This preset needs more attenuation than Phone EQ allows.');
+   if (shift < -60) throw Error('This preset needs more attenuation than PhoneEQ allows.');
    // Both chains use 64-bit DSP until final conversion. Apply the common gain after the filters.
    outputGain = applied = Math.min(24, shift);
  } else {
@@ -177,7 +217,7 @@ function fitText(plan, phoneModes) {
  const sections = [];
  let first = 1;
  const output = plan.outputGain;
- // Plain APO readers get the same total gain from the preamps. Phone EQ moves it to the output.
+ // Plain APO readers get the same total gain from the preamps. PhoneEQ moves it to the output.
  if (output) sections.push('# YinYang-Output-Gain: '+exportNumber(output)+' '+(plan.main?'main':'match'));
  if (plan.main) {
    sections.push(bankText({...plan.main, preamp: plan.main.preamp + output}));

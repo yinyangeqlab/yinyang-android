@@ -26,7 +26,7 @@ abstract class CompanionLab extends AppearanceActivity {
     private static final String ORIGIN = "https://yinyangeq.com";
     private static final String[] PATHS = {
             "/preference-tuning", "/shootout?tab=eqs"};
-    private static final String[] LABELS = {"Tuning", "My Collection"};
+    private static final String[] LABELS = {"Tuning", "Saved EQs"};
     private static final int OPEN = 1, SAVE = 2, CHUNK = 32768;
     private final Button[] tabs = new Button[PATHS.length];
     private WebView web;
@@ -95,9 +95,10 @@ abstract class CompanionLab extends AppearanceActivity {
         });
         setContentView(root);
         siteHeader(root);
-        LinearLayout row = new LinearLayout(this);
-        row.setPadding(dp(8), dp(4), dp(8), dp(4));
-        root.addView(row);
+        LinearLayout row = syncBrowser() ? new LinearLayout(this) : LabStyle.segments(this);
+        LinearLayout.LayoutParams rowPlace = new LinearLayout.LayoutParams(-1, -2);
+        rowPlace.setMargins(dp(12), dp(4), dp(12), dp(6));
+        root.addView(row, rowPlace);
         if (syncBrowser()) {
             Button back = CompanionActions.secondary(this,"Back to Sync",this::closeTab);
             row.addView(back,-2,-2);
@@ -216,6 +217,7 @@ abstract class CompanionLab extends AppearanceActivity {
                 if (ours(url) && ours(w.getUrl())) {
                     recordPageTime(url, "WebView finished");
                     applyLabTheme(w);
+                    selectPageForUrl(w.getUrl());
                     w.evaluateJavascript(EXPORT_HOOK, null);
                     if (w.getAlpha()==0f) w.postVisualStateCallback(0,new WebView.VisualStateCallback(){
                         @Override public void onComplete(long id){
@@ -330,15 +332,22 @@ abstract class CompanionLab extends AppearanceActivity {
     private void selectPageForUrl(String url) {
         if (!ours(url) || syncBrowser()) return;
         Uri u = Uri.parse(url);
-        int active = tuningPage(url) ? 0 : "/shootout".equals(u.getPath()) && "eqs".equals(u.getQueryParameter("tab")) ? 1 : -1;
+        int active = tuningTab(u) ? 0 : "/shootout".equals(u.getPath()) && "eqs".equals(u.getQueryParameter("tab")) ? 1 : -1;
         if (active >= 0) section = active;
         styleTabs(active);
         collectionHint(active == 0);
+        // The app has its own tabs for these pages. Other pages keep the site's, so there is always a way back.
+        web.evaluateJavascript("document.documentElement.toggleAttribute('data-yinyang-app-tabs',"+(active >= 0)+")", null);
     }
     private static boolean tuningPage(String url) {
         if (!ours(url)) return false;
         String path = Uri.parse(url).getPath();
         return "/preference-tuning".equals(path) || "/preference-tuning/".equals(path);
+    }
+    /** Every page under the Tuning tab. Only tuningPage may use the app bridge. */
+    private static boolean tuningTab(Uri u) {
+        String path = u.getPath();
+        return path != null && (path.equals("/ear-tuning") || path.equals("/preference-tuning") || path.startsWith("/preference-tuning/"));
     }
 
     private void companionIdentity(JsPromptResult result) {
@@ -393,12 +402,15 @@ abstract class CompanionLab extends AppearanceActivity {
     }
 
     private void applyLabTheme(WebView page) {
-        String scheme=AppearanceActivity.theme(this)==2 ? "light" : "dark";
+        String scheme=AppearanceActivity.light(this) ? "light" : "dark";
+        String site=LabStyle.MONO ? "mono" : scheme;
         String css=String.format(java.util.Locale.ROOT,
                 ":root{color-scheme:%s!important;--background:#%06x;--foreground:#%06x;--card:#%06x;--ring:#%06x}"
-                +"body{background-color:#%06x} select,option,optgroup{color-scheme:%s}",
+                +"body{background-color:#%06x} select,option,optgroup{color-scheme:%s}"
+                +"html[data-yinyang-app-tabs] .yy-shell{--yy-tabbar:0px!important}html[data-yinyang-app-tabs] .yy-tabbar{display:none!important}",
                 scheme,LabStyle.BG&0xffffff,LabStyle.INK&0xffffff,LabStyle.PANEL&0xffffff,LabStyle.BLUE&0xffffff,LabStyle.BG&0xffffff,scheme);
-        page.evaluateJavascript("(()=>{document.documentElement.dataset.siteTheme='"+scheme+"';"
+        page.evaluateJavascript("(()=>{document.documentElement.dataset.siteTheme='"+site+"';"
+                +(LabStyle.MONO ? "document.documentElement.dataset.monoGround='"+(AppearanceActivity.light(this)?"white":"black")+"';" : "")
                 +"let s=document.querySelector('style[data-yinyang-app]');if(!s){s=document.createElement('style');"
                 +"s.dataset.yinyangApp='';document.head.append(s)}s.textContent="+JSONObject.quote(css)+"})()",null);
     }
@@ -589,7 +601,17 @@ abstract class CompanionLab extends AppearanceActivity {
         networkWatch = new android.net.ConnectivityManager.NetworkCallback() {
             @Override public void onLost(android.net.Network n) {
                 runOnUiThread(() -> {
-                    if (!isDestroyed() && network.getActiveNetwork() == null) showFailure(true);
+                    if (isDestroyed() || network.getActiveNetwork() != null) return;
+                    // A page that is already open keeps its unsaved work. Only a page that never opened is replaced.
+                    if (web.getAlpha() > 0f && ours(web.getUrl()) && error.getVisibility() != View.VISIBLE)
+                        notice("You’re offline. This page stays open.");
+                    else showFailure(true);
+                });
+            }
+            @Override public void onAvailable(android.net.Network n) {
+                runOnUiThread(() -> {
+                    if (!isDestroyed() && error.getVisibility() == View.VISIBLE && errorTitle.getText().toString().startsWith("You’re offline"))
+                        load(expectedUrl);
                 });
             }
         };

@@ -15,8 +15,13 @@ final class PlusApply {
     private final int packetSize;
 
     static boolean supports(PlusUsbProtocol.Status status) {
-        return status!=null && ("1.0.3".equals(status.firmware) || "1.0.4".equals(status.firmware))
+        return status!=null && PlusSupport.LIVE_EQ.on(status.firmware)
                 && status.packetSize>=40 && status.packetSize<=120;
+    }
+
+    /** A write stopped and the earlier EQ could not be confirmed. */
+    static final class Interrupted extends IOException {
+        Interrupted(String message,Throwable cause) { super(message,cause); }
     }
 
     PlusApply(PlusUsbProtocol.Transport io, PlusUsbProtocol.Status status) throws IOException {
@@ -144,6 +149,16 @@ final class PlusApply {
         }
     }
 
+    /**
+     * Restores a bank whose selector can name a saved slot. Selecting a slot loads its stored filters,
+     * so working filters that differed from the slot have to be written once more.
+     */
+    private void putBack(int selector,byte[] selection,int data,byte[] filters) throws IOException {
+        write(data,filters);
+        write(selector,selection);
+        if((selection[3]&255)!=255 && !Arrays.equals(filters,read(data).get(data)))write(data,filters);
+    }
+
     /** Apply only working selectors, blocks and mode. No named-slot write is used. */
     void moveWorking(Map<Integer,byte[]> from, Map<Integer,byte[]> to, boolean restore) throws IOException {
         verify(from,WORKING);
@@ -155,39 +170,43 @@ final class PlusApply {
             // Work with an unsaved selector before the payload. Restore a named selector last.
             if ((to.get(selector)[3]&255)==255) {
                 write(selector,to.get(selector)); write(data,to.get(data));
-            } else {
-                write(data,to.get(data)); write(selector,to.get(selector));
-            }
+            } else putBack(selector,to.get(selector),data,to.get(data));
         }
         if (modeChanged && restore) write(MODE,to.get(MODE));
         verify(to,WORKING);
     }
 
-    void apply(PlusPreset.Mode mode, PlusPreset.Banks banks) throws IOException {
+    String apply(PlusPreset.Mode mode, PlusPreset.Banks banks) throws IOException { return apply(mode,banks,null); }
+
+    /** Writes the draft and returns the verified sound. With an expected sound, an EQ changed elsewhere is left alone. */
+    String apply(PlusPreset.Mode mode, PlusPreset.Banks banks, String expectedSound) throws IOException {
         int[] ids=active(mode);
-        Map<Integer,byte[]> before = read(ids);
+        Map<Integer,byte[]> before = read(WORKING);
+        if (expectedSound != null && !expectedSound.equals(PlusSync.sound(before))) throw new PlusSync.Changed();
         Map<Integer,byte[]> after = plan(before,mode,banks,false);
         // Confirm the initial read immediately before the first write.
         verify(before, ids);
         boolean identical = true;
         for (int id : ids) identical &= Arrays.equals(before.get(id), after.get(id));
-        if (identical) return;
+        if (identical) return PlusSync.sound(before);
         boolean changedMode = !Arrays.equals(before.get(MODE), after.get(MODE));
         try {
             if (changedMode) write(MODE, after.get(MODE));
             for (int i = 1; i < ids.length; i++) write(ids[i], after.get(ids[i]));
             verify(after, ids);
+            return PlusSync.sound(after);
         } catch (IOException failure) {
             try {
+                // A split write that stopped leaves its first part in the DAC, which would join it to the next write.
+                // Any read clears it.
+                read(MODE);
                 // Restore the working data and selectors, including a previously unsaved selection.
-                for (int i = 1; i < ids.length; i += 2) {
-                    write(ids[i+1], before.get(ids[i+1]));
-                    write(ids[i], before.get(ids[i]));
-                }
+                for (int i = 1; i < ids.length; i += 2)
+                    putBack(ids[i], before.get(ids[i]), ids[i+1], before.get(ids[i+1]));
                 if (changedMode) write(MODE, before.get(MODE));
                 verify(before, ids);
             } catch (IOException recovery) {
-                throw new IOException("Apply interrupted. The current EQ could be partially changed. Reconnect and apply the complete phone preset again. " + failure.getMessage(), recovery);
+                throw new Interrupted("Apply interrupted. The current EQ could be partially changed. Reconnect and apply the complete phone preset again. " + failure.getMessage(), recovery);
             }
             throw new IOException("Apply failed. The previous EQ was restored and verified. " + failure.getMessage(), failure);
         }

@@ -24,13 +24,21 @@ MANAGER = "com.yinyangeq.android.manager"
 PHONE_EQ = "com.yinyangeq.android.playback"
 PHONE_EQ_ASSET = "YinYang-Phone-EQ.apk"
 PHONE_EQ_MANIFEST = ROOT.parent / "android-playback/app/src/main/AndroidManifest.xml"
-COMPANION_TITLE = "YinYangEQ Companion App for Qudelix 5K and 5K Plus"
-MANAGER_TITLE = "YinYangEQ App Manager"
+COMPANION_TITLE = "YYEQ 5K"
+MANAGER_TITLE = "YYEQ App Manager"
 MANAGER_LAUNCHER_LABEL = "YYEQ App Manager"
-PHONE_EQ_TITLE = "System Wide PEQ"
+PHONE_EQ_TITLE = "YYEQ PhoneEQ"
 COMPANION_DOWNLOAD_NAME = "YinYangEQ Q5K Companion App.apk"
+SHIZUKU_APP = "moe.shizuku.privileged.api"
+# The versions Phone EQ declares. Its Gradle build puts them in the local cache.
+SHIZUKU = {
+    "aidl": "33fe7191cdd69fcb66d649264f3b0c47acb2f3d6343afc05b98dbbff6f221963",
+    "api": "4def9bde498ef8626614c2fc5db9af4749c86f16f6c33e3f5658d35e70bab59b",
+    "provider": "b0f18cd9812464ec171c53cac93a819fe411718a3965c311f01eb4de265381b3",
+    "shared": "4659642c9339be0a26e9c65bb8648f7ad6d8f4a465f557993ccbc78802381635",
+}
 APPS = (
-    (COMPANION, COMPANION_TITLE, "YinYang-Companion.apk", ROOT.parent / "android", 26, "YYEQ5K"),
+    (COMPANION, COMPANION_TITLE, "YinYang-Companion.apk", ROOT.parent / "android", 26, "YYEQ 5K"),
     (MANAGER, MANAGER_TITLE, "YinYang-APK-Manager.apk", ROOT, 28, "App Manager"),
 )
 
@@ -52,6 +60,21 @@ def signing_material():
     cert = subprocess.check_output(["keytool", "-exportcert", "-keystore", key,
                                     "-storepass:file", password, "-alias", "lab"])
     return key, password, hashlib.sha256(cert).hexdigest()
+
+
+def shizuku_jars(destination):
+    """The Shizuku client's classes, from the checked library files that the Phone EQ build uses."""
+    cache = Path(os.environ.get("GRADLE_USER_HOME", Path.home() / ".gradle")) / "caches/modules-2/files-2.1/dev.rikka.shizuku"
+    jars = []
+    for name, digest in SHIZUKU.items():
+        found = [f for f in cache.glob(f"{name}/13.1.5/*/{name}-13.1.5.aar") if delta.digest(f) == digest]
+        if not found:
+            raise SystemExit(f"Shizuku {name} 13.1.5 is missing. Build Phone EQ once, then build App Manager.")
+        jar = destination / f"shizuku-{name}.jar"
+        with zipfile.ZipFile(found[0]) as library:
+            jar.write_bytes(library.read("classes.jar"))
+        jars.append(jar)
+    return jars
 
 
 def application_label(source):
@@ -79,8 +102,10 @@ def manifest(source, app_id, destination):
         queries.clear()
         ET.SubElement(queries, "package", {ANDROID + "name": COMPANION})
         ET.SubElement(queries, "package", {ANDROID + "name": PHONE_EQ})
-        provider = app.find("provider")
-        provider.set(ANDROID + "authorities", MANAGER + ".files")
+        ET.SubElement(queries, "package", {ANDROID + "name": SHIZUKU_APP})
+        for provider in app.findall("provider"):
+            authority = provider.get(ANDROID + "authorities")
+            provider.set(ANDROID + "authorities", authority.replace(original, MANAGER, 1))
     tree.write(destination, encoding="utf-8", xml_declaration=True)
     return original, app.get(ANDROID + "label")
 
@@ -114,7 +139,7 @@ def build_apk(app, key, password, pin, output):
                              launcherLabel=application_label(PHONE_EQ_MANIFEST), minSdk=33))
             (work / "assets/release-feed.json").write_text(json.dumps(dict(public=True, endpoint=ENDPOINT, apps=pins)))
         if app_id == MANAGER:
-            code, version = "33", "1.6.11"
+            code, version = "34", "1.7.0"
         else:
             versions = re.search(r"--version-code (\d+) --version-name ([\d.]+)", (source / "build.sh").read_text())
             code, version = versions.groups()
@@ -128,7 +153,8 @@ def build_apk(app, key, password, pin, output):
         run(tools / "aapt2", "link", "resources.zip", "-A", "assets", "-I", platform,
             "--manifest", "AndroidManifest.xml", "--java", "java", "--custom-package", original,
             "--version-code", code, "--version-name", version, "-o", "base.apk")
-        run("javac", "--release", "8", "-Xlint:-options", "-cp", platform, "-d", "classes",
+        libraries = shizuku_jars(work) if app_id == MANAGER else []
+        run("javac", "--release", "8", "-Xlint:-options", "-cp", os.pathsep.join(map(str, [platform, *libraries])), "-d", "classes",
             *sorted((source / "src").glob("*.java")),
             *(sorted((source / "plus/src").glob("*.java")) if app_id == COMPANION else []),
             *([source / "channel/public/UpdateChannel.java"] if app_id == MANAGER else []), *work.glob("java/**/R.java"))
@@ -141,10 +167,16 @@ def build_apk(app, key, password, pin, output):
                 f"-keep class {original}.Checks {{ public <init>(); public <methods>; }}\n"
                 f"-keep class {original}.Checks$Reschedule {{ public <init>(); public <methods>; }}\n"
                 f"-keep class {original}.Apks {{ public <init>(); public <methods>; }}\n"
+                f"-keep class {original}.Installs$Result {{ public <init>(); public <methods>; }}\n"
+                # Shizuku starts this class by name.
+                f"-keep class {original}.ShellInstall {{ public <init>(); }}\n"
+                "-keep class rikka.shizuku.ShizukuProvider { public <init>(); public <methods>; }\n"
+                "-keep class moe.shizuku.api.BinderContainer { *; }\n"
+                "-dontwarn androidx.annotation.**\n"
             )
             run("java", "-cp", tools / "lib/d8.jar", "com.android.tools.r8.R8",
                 "--lib", platform, "--min-api", str(minimum), "--output", "dex",
-                "--pg-conf", "keep.pro", "code.jar")
+                "--pg-conf", "keep.pro", "code.jar", *libraries)
         else:
             run(tools / "d8", "--lib", platform, "--min-api", str(minimum), "--output", "dex", "code.jar")
         run("jar", "uf", "base.apk", "-C", "dex", "classes.dex")
@@ -164,6 +196,8 @@ def build_apk(app, key, password, pin, output):
                 "android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE",
                 "android.permission.POST_NOTIFICATIONS", "android.permission.REQUEST_INSTALL_PACKAGES",
                 "android.permission.RECEIVE_BOOT_COMPLETED",
+                "android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION",
+                "moe.shizuku.manager.permission.API_V23",
             }
             if set(re.findall(r"uses-permission: name='([^']+)'", info)) != expected_permissions:
                 raise ValueError("Unexpected public Manager permissions")

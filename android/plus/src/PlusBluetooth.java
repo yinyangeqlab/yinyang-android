@@ -157,7 +157,11 @@ final class PlusBluetooth {
         }
         private void expect(String event) throws IOException {
             try {
-                if (!event.equals(events.poll(5, TimeUnit.SECONDS))) throw new IOException("Bluetooth LE could not complete " + event + ".");
+                String next;
+                // Android and the DAC can also change the MTU on their own. That is no answer to another step.
+                do next = events.poll(5, TimeUnit.SECONDS);
+                while ("mtu".equals(next) && !event.equals(next));
+                if (!event.equals(next)) throw new IOException("Bluetooth LE could not complete " + event + ".");
             } catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IOException("Bluetooth operation interrupted.", e); }
         }
         public void onConnectionStateChange(BluetoothGatt g, int s, int state) {

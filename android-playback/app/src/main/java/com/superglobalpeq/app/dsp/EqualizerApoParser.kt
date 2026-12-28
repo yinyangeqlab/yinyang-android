@@ -45,12 +45,26 @@ object EqualizerApoParser {
     private val qRegex = Regex("""\bQ\s+(\d+(?:[.,]\d+)?)""", RegexOption.IGNORE_CASE)
     private val bwOctRegex = Regex("""\bBW\s+Oct\s+(\d+(?:[.,]\d+)?)""", RegexOption.IGNORE_CASE)
 
+    // REW writes its unused filter slots this way.
+    private val emptyFilterRegex = Regex("""^Filter(?:\s+\d+)?\s*:\s*(ON|OFF)\s+None\b.*$""", RegexOption.IGNORE_CASE)
+    private val thousandsRegex = Regex("""\d{1,2},\d{3}""")
+    private val commaDecimalRegex = Regex("""\d,\d""")
+
+    /** "Fc 10,000 Hz" is ten kilohertz, unless the rest of the line also writes its decimals with a comma. */
+    private fun frequency(value: String, rest: String): Double? =
+        if (thousandsRegex.matches(value) && !commaDecimalRegex.containsMatchIn(rest)) value.replace(",", "").toDoubleOrNull()
+        else value.replace(',', '.').toDoubleOrNull()
+
+    /** Equalizer APO's own values for a filter written without Q. */
+    private fun defaultQ(type: FilterType) = if (type == FilterType.NO) 30.0 else 0.7071
+
     fun parse(
         text: String,
         presetName: String,
         existingId: String? = null
     ): ParseResult {
-        var currentTarget = PeqChannelTarget.COMMON
+        // Null while the file sets a channel this phone does not play, such as a center speaker.
+        var currentTarget: PeqChannelTarget? = PeqChannelTarget.COMMON
         var commonPreamp = 0.0
         var leftPreamp = 0.0
         var rightPreamp = 0.0
@@ -92,19 +106,15 @@ object EqualizerApoParser {
             channelRegex.matchEntire(line)?.let { m ->
                 val chSpec = m.groupValues[1].trim().uppercase(Locale.US)
                 val tokens = chSpec.split(Regex("""[\s,]+""")).filter { it.isNotEmpty() }
+                val left = tokens.any { it == "L" || it == "1" || it == "LEFT" }
+                val right = tokens.any { it == "R" || it == "2" || it == "RIGHT" }
                 currentTarget = when {
-                    tokens.size == 1 && (tokens[0] == "L" || tokens[0] == "1" || tokens[0] == "LEFT") ->
-                        PeqChannelTarget.LEFT
-                    tokens.size == 1 && (tokens[0] == "R" || tokens[0] == "2" || tokens[0] == "RIGHT") ->
-                        PeqChannelTarget.RIGHT
-                    tokens.contains("ALL") || (tokens.contains("L") && tokens.contains("R")) ||
-                        (tokens.contains("1") && tokens.contains("2")) ->
-                        PeqChannelTarget.COMMON
-                    else -> {
-                        warnings.add("L$lineNo: Unsupported Channel ($chSpec); treated as Common (L+R)")
-                        PeqChannelTarget.COMMON
-                    }
+                    "ALL" in tokens || left && right -> PeqChannelTarget.COMMON
+                    left -> PeqChannelTarget.LEFT
+                    right -> PeqChannelTarget.RIGHT
+                    else -> null
                 }
+                if (currentTarget == null) warnings.add("L$lineNo: Skipped channel $chSpec")
                 return@forEachIndexed
             }
 
@@ -117,17 +127,20 @@ object EqualizerApoParser {
                         PeqChannelTarget.COMMON -> commonPreamp += db
                         PeqChannelTarget.LEFT -> leftPreamp += db
                         PeqChannelTarget.RIGHT -> rightPreamp += db
+                        null -> warnings.add("L$lineNo: Skipped a preamp for another channel")
                     }
                 }
                 return@forEachIndexed
             }
 
+            if (emptyFilterRegex.matches(line)) return@forEachIndexed
+
             filterHeaderRegex.matchEntire(line)?.let { m ->
                 val enabled = m.groupValues[1].equals("ON", ignoreCase = true)
                 val typeToken = m.groupValues[2]
                 val type = FilterType.fromApoToken(typeToken)
-                val freq = m.groupValues[3].replace(',', '.').toDoubleOrNull()
                 val tail = m.groupValues[4]
+                val freq = frequency(m.groupValues[3], tail)
 
                 if (type == null || freq == null) {
                     warnings.add("L$lineNo: Unsupported filter format ($line)")
@@ -143,7 +156,7 @@ object EqualizerApoParser {
                         val twoPowBw = 2.0.pow(bwOct)
                         kotlin.math.sqrt(twoPowBw) / (twoPowBw - 1.0)
                     }
-                    else -> 0.7071
+                    else -> defaultQ(type)
                 }
 
                 val band = PeqBand(
@@ -157,6 +170,7 @@ object EqualizerApoParser {
                     PeqChannelTarget.COMMON -> commonBands.add(band)
                     PeqChannelTarget.LEFT -> leftBands.add(band)
                     PeqChannelTarget.RIGHT -> rightBands.add(band)
+                    null -> warnings.add("L$lineNo: Skipped a filter for another channel")
                 }
                 return@forEachIndexed
             }
@@ -223,10 +237,10 @@ object EqualizerApoParser {
             filterHeaderRegex.matchEntire(line)?.let { m ->
                 val enabled = m.groupValues[1].equals("ON", ignoreCase = true)
                 val type = FilterType.fromApoToken(m.groupValues[2]) ?: return@forEach
-                val freq = m.groupValues[3].replace(',', '.').toDoubleOrNull() ?: return@forEach
                 val tail = m.groupValues[4]
+                val freq = frequency(m.groupValues[3], tail) ?: return@forEach
                 val gain = gainRegex.find(tail)?.groupValues?.get(1)?.replace(',', '.')?.toDoubleOrNull() ?: 0.0
-                val q = qRegex.find(tail)?.groupValues?.get(1)?.replace(',', '.')?.toDoubleOrNull() ?: 0.7071
+                val q = qRegex.find(tail)?.groupValues?.get(1)?.replace(',', '.')?.toDoubleOrNull() ?: defaultQ(type)
                 bands.add(
                     PeqBand(
                         enabled = enabled,

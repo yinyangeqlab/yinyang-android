@@ -125,6 +125,78 @@ public final class AccountLibraryClientTest {
         }
     }
 
+    /** What the site or the network does with a save, and the call library.html gets. test-library.mjs runs the same calls. */
+    @Test public void everySaveReplyReachesThePageAsWhatIsReallyKnown() throws Exception {
+        String shared = new String(java.nio.file.Files.readAllBytes(
+            java.nio.file.Paths.get("../../android/sync/save-replies.json")), StandardCharsets.UTF_8);
+        JSONArray replies = new JSONArray(shared);
+        assertTrue(replies.length() >= 14);
+        for (int i = 0; i < replies.length(); i++) {
+            JSONObject reply = replies.getJSONObject(i);
+            try (OneReply site = new OneReply(reply.getInt("status"), reply.getString("type"), reply.getString("body"))) {
+                AccountLibraryClient.Saved saved = new AccountLibraryClient(site.url, false).save("synthetic", "{\"action\":\"eq\"}");
+                // This org.json escapes typographic quotes. Android's does not, and JavaScript reads both alike.
+                assertEquals(reply.getString("case"), reply.getString("script"), saved.script().replace("\\u2019", "\u2019"));
+                assertTrue(site.request, site.request.startsWith("POST /api/companion/library "));
+            }
+        }
+        // Nothing listens on this port.
+        assertTrue(new AccountLibraryClient("http://127.0.0.1:1", false).save("synthetic", "{}").uncertain);
+    }
+
+    @Test public void historyFailuresUseTheSitesReason() throws Exception {
+        try (OneReply site = new OneReply(200, "application/json", "{\"history\":[],\"next\":null}")) {
+            assertEquals(0, new AccountLibraryClient(site.url, false).history("synthetic", 15).getJSONArray("history").length());
+            assertTrue(site.request, site.request.startsWith("GET /api/companion/library?history=15 "));
+        }
+        assertEquals("Link again.", historyFailure(403, "application/json", "{\"error\":\"Link again.\"}"));
+        assertEquals(AccountLibraryClient.UNREACHABLE, historyFailure(403, "text/html", "<html>Blocked</html>"));
+        assertEquals(AccountLibraryClient.UNREACHABLE, historyFailure(200, "text/html", "<html>Sign in</html>"));
+    }
+
+    private static String historyFailure(int status, String type, String body) throws IOException {
+        try (OneReply site = new OneReply(status, type, body)) {
+            AccountLibraryClient client = new AccountLibraryClient(site.url, false);
+            return assertThrows(IOException.class, () -> client.history("synthetic", 0)).getMessage();
+        }
+    }
+
+    /** A local website that answers every request alike. Status 0 hangs up after reading the request. */
+    private static final class OneReply implements AutoCloseable {
+        private final ServerSocket server = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"));
+        final String url = "http://127.0.0.1:" + server.getLocalPort();
+        volatile String request = "";
+        OneReply(int status, String type, String body) throws IOException {
+            Thread responder = new Thread(() -> {
+                while (!server.isClosed()) {
+                    try (Socket socket = server.accept()) {
+                        socket.setSoTimeout(2000);
+                        InputStream input = socket.getInputStream();
+                        StringBuilder head = new StringBuilder();
+                        while (head.indexOf("\r\n\r\n") < 0) {
+                            int next = input.read();
+                            if (next < 0) break;
+                            head.append((char) next);
+                        }
+                        java.util.regex.Matcher length = java.util.regex.Pattern.compile("(?i)content-length: (\\d+)").matcher(head);
+                        if (length.find()) input.readNBytes(Integer.parseInt(length.group(1)));
+                        request = head.toString();
+                        if (status == 0) continue;
+                        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+                        socket.getOutputStream().write(("HTTP/1.1 " + status + " Reply\r\nConnection: close\r\nContent-Type: " + type
+                            + "\r\nContent-Length: " + bytes.length + "\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+                        socket.getOutputStream().write(bytes);
+                    } catch (IOException closed) {
+                        // The test ended, or the client went away.
+                    }
+                }
+            });
+            responder.setDaemon(true);
+            responder.start();
+        }
+        @Override public void close() throws IOException { server.close(); }
+    }
+
     private static JSONObject first(JSONArray pages) throws JSONException {
         return pages.getJSONObject(0).getJSONArray("eqs").getJSONObject(0);
     }

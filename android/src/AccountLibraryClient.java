@@ -50,7 +50,12 @@ public final class AccountLibraryClient {
             connection.setRequestProperty("Cookie", "");
             connection.setRequestProperty("Authorization", "Bearer " + secret);
             int status = connection.getResponseCode();
-            if (status != 200) throw new Failure(status);
+            if (status != 200) {
+                // Only the site's own JSON refusal may end a link or drop the saved copy. A proxy's error page is an outage.
+                String type = connection.getContentType();
+                boolean fromSite = type != null && type.startsWith("application/json");
+                throw new Failure(fromSite || status != 401 && status != 403 && status != 410 ? status : 503);
+            }
             try (InputStream input = connection.getInputStream()) {
                 ByteArrayOutputStream output = new ByteArrayOutputStream();
                 byte[] buffer = new byte[8192];
@@ -61,8 +66,7 @@ public final class AccountLibraryClient {
                 try {
                     return new JSONObject(new String(output.toByteArray(), StandardCharsets.UTF_8));
                 } catch (JSONException invalid) {
-                    if (phoneEq && "GET".equals(method)) throw new Failure(412);
-                    throw invalid;
+                    throw new IOException("Unreadable library reply");
                 }
             }
         } finally {
@@ -121,6 +125,118 @@ public final class AccountLibraryClient {
             }
         }
         throw new AssertionError();
+    }
+
+    /** What is known about an entry after sending it. */
+    public static final class Saved {
+        /** The site confirmed it. */
+        public final boolean stored;
+        /** Nobody confirmed or refused it, so it may be stored. Only the library itself can tell. */
+        public final boolean uncertain;
+        /** The phone holds an older copy of the library. */
+        public final boolean stale;
+        public final String reason;
+        private Saved(boolean stored, boolean uncertain, boolean stale, String reason) {
+            this.stored = stored;
+            this.uncertain = uncertain;
+            this.stale = stale;
+            this.reason = reason;
+        }
+        static Saved refused(String reason) { return new Saved(false, false, false, reason); }
+
+        /** The call that tells library.html. */
+        public String script() {
+            return stored ? "saveFinished()"
+                : "saveFailed(" + uncertain + "," + JSONObject.quote(reason) + "," + stale + ")";
+        }
+    }
+
+    static final String UNREACHABLE = "Couldn\u2019t reach My Collection. Try again when you\u2019re online.";
+    static final String REFUSED = "My Collection did not accept this. Refresh Sync and try again.";
+
+    private HttpURLConnection open(String secret, String query) throws IOException {
+        HttpURLConnection connection = (HttpURLConnection) new URL(site + "/api/companion/library" + query).openConnection();
+        connection.setInstanceFollowRedirects(false);
+        connection.setUseCaches(false);
+        connection.setConnectTimeout(12000);
+        connection.setReadTimeout(30000);
+        connection.setRequestProperty("Cookie", "");
+        connection.setRequestProperty("Authorization", "Bearer " + secret);
+        return connection;
+    }
+
+    private static String text(InputStream input, int limit) throws IOException {
+        if (input == null) return "";
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        byte[] buffer = new byte[8192];
+        for (int size; (size = input.read(buffer)) != -1;) {
+            if (output.size() + size > limit) throw new IOException("Library reply too large");
+            output.write(buffer, 0, size);
+        }
+        return new String(output.toByteArray(), StandardCharsets.UTF_8);
+    }
+
+    /** The site's own words for a refusal (any 4xx with JSON), or null when something else answered. */
+    private static String refusal(HttpURLConnection connection, int status) {
+        String type = connection.getContentType();
+        if (status < 400 || status > 499 || type == null || !type.startsWith("application/json")) return null;
+        try (InputStream input = connection.getErrorStream()) {
+            String reason = new JSONObject(text(input, 4096)).optString("error").trim();
+            return reason.isEmpty() ? REFUSED : reason;
+        } catch (IOException | JSONException unreadable) {
+            return null;
+        }
+    }
+
+    /** Sends one entry. Until the site answers, it may or may not have been stored. */
+    public Saved save(String secret, String payload) {
+        HttpURLConnection connection = null;
+        try {
+            connection = open(secret, "");
+            connection.setRequestMethod("POST");
+            connection.setDoOutput(true);
+            connection.setRequestProperty("Content-Type", "application/json");
+            try (OutputStream output = connection.getOutputStream()) {
+                output.write(payload.getBytes(StandardCharsets.UTF_8));
+            }
+            int status = connection.getResponseCode();
+            if (status == 200) {
+                try (InputStream input = connection.getInputStream()) {
+                    if (new JSONObject(text(input, 65536)).optBoolean("ok")) return new Saved(true, false, false, "");
+                }
+            } else {
+                String reason = refusal(connection, status);
+                if (reason != null) return new Saved(false, false, status == 409, reason);
+            }
+        } catch (IOException | JSONException unanswered) {
+            // The library shows whether it arrived.
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+        return new Saved(false, true, false, UNREACHABLE);
+    }
+
+    /** One page of preset backups. The message of a failure is written for listeners. */
+    public JSONObject history(String secret, int offset) throws IOException {
+        HttpURLConnection connection = null;
+        String reason = null;
+        try {
+            connection = open(secret, "?history=" + offset);
+            int status = connection.getResponseCode();
+            if (status == 200) {
+                try (InputStream input = connection.getInputStream()) {
+                    JSONObject page = new JSONObject(text(input, 1024 * 1024));
+                    page.getJSONArray("history");
+                    return page;
+                }
+            }
+            reason = refusal(connection, status);
+        } catch (IOException | JSONException unanswered) {
+            // Reported below.
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+        throw new IOException(reason == null ? UNREACHABLE : reason);
     }
 
     static boolean supportsHandoff(JSONArray pages) throws JSONException {

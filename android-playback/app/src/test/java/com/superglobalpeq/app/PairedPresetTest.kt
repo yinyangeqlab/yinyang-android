@@ -198,7 +198,7 @@ class PairedPresetTest {
 
     @Test fun exportFilenameKeepsOneExtensionAndRemovesPathSeparators() {
         assertEquals("Fit-Left.txt", PresetInput.exportFilename("Fit/Left.TXT"))
-        assertEquals("Phone EQ preset.txt", PresetInput.exportFilename("..."))
+        assertEquals("PhoneEQ preset.txt", PresetInput.exportFilename("..."))
     }
 
     @Test fun protectsPlaybackWhenAnImportedPairOnlyHasHeadroomTogether() {

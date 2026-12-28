@@ -18,7 +18,7 @@ const apks=process.argv.length>2?process.argv.slice(2):[path.join(root,'android/
 const app=getWorker(apks[0]);
 for(const apk of apks.slice(1))assert.equal(app,getWorker(apk));
 const {compileCompanionFitter}=await import(new URL('../scripts/build/companion-fitter.mjs',pathToFileURL(site+'/')).href);
-const packaged=compileCompanionFitter(assets);
+const packaged=compileCompanionFitter(assets,2);
 assert.equal(packaged.manifest.allBand,true);
 assert.equal(packaged.manifest.sha256,createHash('sha256').update(app).digest('hex'));
 assert.equal(new TextDecoder().decode(packaged.worker),app);
@@ -240,6 +240,17 @@ try {
   {preamp:-1.5,filters:[{type:'PK',hz:2000,gain:1.2,q:2}]},
   {preamp:-.5,filters:[{type:'PK',hz:2000,gain:-1.2,q:2}]}
  ];
+ // A steep treble drop uses the website's headroom mode: the same filters, scored on the limited target that comes back.
+ for(const [measured,wanted,isLimited] of [[trebleNull,normalIem,true],[raw,target,false]]){
+  const {result}=await a.run({raw:measured,target:wanted,type:'ie',plus:true,match:null,allBand:true});
+  assert.equal(result.version,2);assert.equal(!!result.target,isLimited);assert.equal(Number.isFinite(result.limit),isLimited);
+  for(const option of result.options.filter(({method})=>method==='joint')){
+   const {results:[ref]}=await w.run({id:1,request:{raw:measured,targets:[wanted],kind:'export',method:'joint',bands:option.bands,sampleRate:48000}});
+   assert.deepEqual(option.filters,ref.filters);assert.equal(option.preamp,ref.preamp);
+   assert.equal(option.rms,levelMatchedExportFit(measured,result.target??wanted,ref.filters).rms);
+  }
+ }
+ console.log('PASS All-Band Fit and headroom mode match the website');
  async function recommendedPhonePlan(target){
   const {result}=await a.run(phoneRequest(trebleNull,target,phoneEars));
   const {choices:[best]}=await a.run({allowed:result.ranked.map((_,i)=>i)});
@@ -249,11 +260,12 @@ try {
   assert.deepEqual(channels,phoneEars,'Phone refit preserves the selected left/right correction');
   return plan(result.user[row.ui],channels,'phone');
  }
- const quietPhone=await recommendedPhonePlan(normalIem);
- const refittedPhone=await recommendedPhonePlan(limited);
- assert.ok(Math.min(...refittedPhone.gainAt1k)>Math.min(...quietPhone.gainAt1k)+10,
-   'Phone refit should recover at least 10 dB in the severe treble-null fixture');
- assert.ok(refittedPhone.headroom>=2-1e-8,'Phone refit retains peak headroom');
- console.log('PASS Phone EQ handoff recovers playback level and preserves selected channel matching');
+ const directPhone=await recommendedPhonePlan(normalIem);
+ // Comparisons saved by earlier versions are still fitted again on the PhoneEQ target.
+ const olderPhone=await recommendedPhonePlan(limited);
+ assert.ok(Math.min(...directPhone.gainAt1k)>-6,'A steep treble drop must not set the level of the whole preset');
+ assert.ok(Math.min(...olderPhone.gainAt1k)>-12);
+ for(const phone of [directPhone,olderPhone])assert.ok(phone.headroom>=2-1e-8,'PhoneEQ presets keep peak headroom');
+ console.log('PASS PhoneEQ keeps its playback level on a steep treble drop and preserves the selected channel matching');
  console.log('PASS '+tested+' generated exports, filter preservation, stereo balance, headroom, and device limits');
 }finally{await Promise.all([a.close(),w.close()]);}

@@ -16,8 +16,7 @@ import android.widget.TextView;
 
 /**
  * Reusable action surfaces for the PEQ editor: tonal buttons, wrapping rows,
- * the Channel Match routing panel, the EQ + Channel Match pair panel and the
- * firmware entry. Views only: callers supply callbacks and enabled states, and
+ * the Channel Match routing panel and the firmware entry. Views only: callers supply callbacks and enabled states, and
  * nothing here touches the protocol, guards or saved keys.
  */
 public final class CompanionActions {
@@ -42,26 +41,15 @@ public final class CompanionActions {
         Button b = button(context, label, primary, action);
         b.setMinWidth(0);
         b.setMinimumWidth(0);
-        b.setMinHeight(px(context, 36));
-        b.setMinimumHeight(px(context, 36));
         b.setTextSize(14);
-        b.setPadding(px(context, 6), px(context, 3), px(context, 6), px(context, 4));
+        b.setPadding(px(context, 10), px(context, 3), px(context, 10), px(context, 4));
         return b;
     }
 
     /** Applies the same tonal action style when the button changes roles. */
     public static Button style(Button b, boolean primary) {
         Context c = b.getContext();
-        int fill = primary ? LabStyle.BLUE : mix(LabStyle.PANEL, LabStyle.INK, .06f);
-        int edge = primary ? LabStyle.BLUE : controlEdge();
         LabStyle.button(b, primary);
-        b.setBackgroundTintList(null);
-        b.setStateListAnimator(null);
-        b.setBackground(controlSurface(c, fill, edge, readable(fill)));
-        b.setTextColor(new ColorStateList(
-                new int[][] {{-android.R.attr.state_enabled}, {}},
-                new int[] {LabStyle.MUTED, readable(fill)}));
-        b.setAllCaps(false);
         b.setGravity(Gravity.CENTER);
         b.setMinHeight(px(c, 48));
         b.setMinimumHeight(px(c, 48));
@@ -96,6 +84,7 @@ public final class CompanionActions {
             addView(heading(c,"USB mode"));
             LinearLayout choices=new LinearLayout(c);
             choices.setBaselineAligned(false);
+            choices.setBackground(LabStyle.box(c, LabStyle.PANEL, LabStyle.LINE, 26));
             addView(choices);
             for(UsbMode mode:UsbMode.values()){
                 int index=mode.ordinal();
@@ -293,7 +282,7 @@ public final class CompanionActions {
             tone(leftTo, LabStyle.BG, edge, ink);
             tone(rightTo, LabStyle.BG, edge, ink);
             note.setText(broken ? "Finish the swap to verify routing and both Channel Match filters."
-                    : "Swapping the DAC outputs also exchanges CH0 and CH1 in Channel Match, including both preamps and all ten filters per ear. Main EQ stays in place.");
+                    : "Swaps the left and right outputs. Channel Match filters and preamps move with them, so each ear keeps its own. Main EQ stays the same.");
             note.setVisibility(VISIBLE);
             style(swap, true);
             swap.setText(broken ? "Finish channel swap"
@@ -312,73 +301,6 @@ public final class CompanionActions {
 
     }
 
-    /** "EQ + Channel Match preset": a named pair of the two stage drafts, saved on this phone. */
-    public static final class PairPanel extends LinearLayout {
-        private final TextView eqName;
-        private final TextView eqDraft;
-        private final TextView matchName;
-        private final TextView matchDraft;
-        private final TextView pair;
-        private final Button save;
-        private final Button open;
-
-        public PairPanel(Context c) {
-            super(c);
-            setOrientation(VERTICAL);
-            panel(this);
-            eqName = LabStyle.text(c, "", 12, LabStyle.MUTED, false);
-            eqDraft = LabStyle.text(c, "", 14, LabStyle.INK, true);
-            matchName = LabStyle.text(c, "", 12, LabStyle.MUTED, false);
-            matchDraft = LabStyle.text(c, "", 14, LabStyle.INK, true);
-            pair = LabStyle.text(c, "", 14, LabStyle.INK, true);
-            save = secondary(c, "Save pair\u2026", null);
-            open = secondary(c, "Open pair\u2026", null);
-            addView(heading(c, "EQ + Channel Match preset"), below(c, 0));
-            addView(LabStyle.text(c, "Save both editor drafts together on this phone.",
-                    12, LabStyle.MUTED, false), below(c, 2));
-            addView(row(c, cell(c, eqName, eqDraft), cell(c, matchName, matchDraft)), below(c, 8));
-            addView(pair, below(c, 8));
-            addView(row(c, save, open), below(c, 8));
-            setStageNames(null, null);
-            setDrafts(null, null);
-            setPair(null, false, true);
-        }
-
-        /** Configured stage names; null or empty falls back to the Qudelix defaults. */
-        public PairPanel setStageNames(String eq, String match) {
-            eqName.setText(or(eq, "Main EQ · USR"));
-            matchName.setText(or(match, "Channel Match (SPK)"));
-            return this;
-        }
-
-        public PairPanel setDrafts(String eq, String match) {
-            eqDraft.setText(or(eq, "Unnamed draft"));
-            matchDraft.setText(or(match, "Unnamed draft"));
-            return this;
-        }
-
-        /** savedName is the saved pair matching both drafts, or null. */
-        public PairPanel setPair(String savedName, boolean hasSavedPairs, boolean idle) {
-            boolean named = savedName != null && !savedName.isEmpty();
-            pair.setText(named ? "Saved pair · " + savedName
-                    : hasSavedPairs ? "Current drafts are unsaved as a pair" : "No pairs saved yet");
-            pair.setTextColor(named ? LabStyle.INK : LabStyle.MUTED);
-            open.setEnabled(hasSavedPairs && idle);
-            return this;
-        }
-
-        public PairPanel setActions(Runnable onSave, Runnable onOpen) {
-            bind(save, onSave);
-            bind(open, onOpen);
-            return this;
-        }
-
-        public PairPanel setSavePairEnabled(boolean enabled) {
-            save.setEnabled(enabled);
-            return this;
-        }
-    }
-
     /** Compact bordered entry that shows the firmware version and opens the existing details dialog. */
     public static final class FirmwareEntry extends Flow {
         private final TextView version;
@@ -391,7 +313,7 @@ public final class CompanionActions {
             id.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
             id.addView(LabStyle.text(c, "Firmware", 12, LabStyle.MUTED, false));
             id.addView(version);
-            TextView go = LabStyle.text(c, "Firmware details \u203A", 14, LabStyle.INK, true);
+            TextView go = LabStyle.text(c, "Firmware details", 14, LabStyle.INK, true);
             go.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
             go.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
             addView(id);
@@ -418,23 +340,34 @@ public final class CompanionActions {
     }
 
     static int controlEdge() {
-        return mix(LabStyle.LINE, LabStyle.MUTED, .44f);
+        return LabStyle.CONTROL;
+    }
+    /** A number field has no words of its own, so its outline has to be easier to see. */
+    static int fieldEdge() {
+        return mix(LabStyle.CONTROL, LabStyle.MUTED, .5f);
     }
 
+    static Drawable selectedSurface(Context c) {
+        return controlSurface(c, LabStyle.PILL, LabStyle.PILL, LabStyle.PILL_INK, LabStyle.PILL, LabStyle.PILL);
+    }
     static Drawable controlSurface(Context c, int fill, int edge, int ink) {
+        return controlSurface(c, fill, edge, ink, edge == 0 ? Color.TRANSPARENT : LabStyle.BG, edge == 0 ? 0 : LabStyle.LINE);
+    }
+    private static Drawable controlSurface(Context c, int fill, int edge, int ink, int offFill, int offEdge) {
+        int radius = fill == LabStyle.PILL ? 24 : 10;
+        int pressed = Color.alpha(fill) == 0 ? mix(LabStyle.BG, ink, .12f) : mix(fill, ink, .12f);
         StateListDrawable states = new StateListDrawable();
-        int disabledEdge = edge == 0 ? 0 : mix(LabStyle.PANEL, LabStyle.LINE, .72f);
         states.addState(new int[]{-android.R.attr.state_enabled},
-                LabStyle.box(c, mix(LabStyle.PANEL, LabStyle.INK, .025f), disabledEdge, 8));
+                LabStyle.box(c, offFill, offEdge, radius));
         states.addState(new int[]{android.R.attr.state_pressed},
-                LabStyle.box(c, mix(fill, ink, .12f), edge, 8));
-        android.graphics.drawable.GradientDrawable ring = LabStyle.box(c, Color.TRANSPARENT, LabStyle.BLUE, 8);
-        ring.setStroke(px(c, 2), LabStyle.BLUE);
-        LayerDrawable focused = new LayerDrawable(new Drawable[]{ring, LabStyle.box(c, fill, edge, 5)});
+                LabStyle.box(c, pressed, edge, radius));
+        android.graphics.drawable.GradientDrawable ring = LabStyle.box(c, Color.TRANSPARENT, LabStyle.INK, radius);
+        ring.setStroke(px(c, 2), LabStyle.INK);
+        LayerDrawable focused = new LayerDrawable(new Drawable[]{ring, LabStyle.box(c, fill, edge, radius - 4)});
         int inset = px(c, 4);
         focused.setLayerInset(1, inset, inset, inset, inset);
         states.addState(new int[]{android.R.attr.state_focused}, focused);
-        states.addState(new int[0], LabStyle.box(c, fill, edge, 8));
+        states.addState(new int[0], LabStyle.box(c, fill, edge, radius));
         return states;
     }
 
@@ -455,27 +388,17 @@ public final class CompanionActions {
 
     private static Flow lane(Context c, String from, TextView to) {
         Flow f = new Flow(c, px(c, 6), false);
-        TextView arrow = LabStyle.text(c, "\u2192", 14, LabStyle.MUTED, true);
-        arrow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView joins = LabStyle.text(c, "to", 14, LabStyle.MUTED, false);
+        joins.setGravity(Gravity.CENTER_VERTICAL);
         f.addView(chip(c, from));
-        f.addView(arrow);
+        f.addView(joins);
         f.addView(to);
         return f;
     }
 
-    private static LinearLayout cell(Context c, TextView name, TextView value) {
-        LinearLayout box = new LinearLayout(c);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setBackground(LabStyle.box(c, LabStyle.BG, LabStyle.LINE, 6));
-        box.setPadding(px(c, 8), px(c, 5), px(c, 8), px(c, 6));
-        box.addView(name);
-        box.addView(value);
-        return box;
-    }
-
     private static void panel(LinearLayout v) {
         Context c = v.getContext();
-        v.setBackground(LabStyle.box(c, LabStyle.PANEL, LabStyle.LINE, 10));
+        v.setBackground(LabStyle.box(c, LabStyle.PANEL, LabStyle.LINE, 16));
         v.setPadding(px(c, 12), px(c, 10), px(c, 12), px(c, 12));
     }
 

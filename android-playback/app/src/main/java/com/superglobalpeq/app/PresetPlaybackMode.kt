@@ -4,10 +4,10 @@ import com.superglobalpeq.app.model.ActiveDspConfig
 import com.superglobalpeq.app.model.EqPreset
 import com.superglobalpeq.app.model.PresetGain
 
-internal enum class PresetPlaybackMode(val label: String) {
+internal enum class PresetPlaybackMode(val label: String, val short: String = label) {
     MAIN("Main EQ"),
     CHANNEL("Channel Match"),
-    BOTH("Main EQ + Channel Match");
+    BOTH("Main EQ + Channel Match", "Both");
 
     fun config(preset: EqPreset): ActiveDspConfig {
         val paired = PresetKind.of(preset) == PresetKind.PAIRED

@@ -23,7 +23,7 @@ public final class TuningActivity extends CompanionLab {
     }
     @Override void labNavigation(LinearLayout root) {
         hint = LabStyle.text(this,
-                "After linking Sync, find saved measurements and targets from saved EQs in EQ → Auto EQ. Open Sync → My library for presets and channel matches.",
+                "After linking Sync, your saved measurements and targets are under EQ, in Auto EQ. Your saved EQs and channel matches are under Sync, in Saved EQs.",
                 13,MUTED,false);
         hint.setPadding(LabStyle.dp(this,14),LabStyle.dp(this,6),LabStyle.dp(this,14),LabStyle.dp(this,6));
         root.addView(hint);

@@ -86,7 +86,7 @@ public final class DeviceWorkbench extends AppearanceActivity {
     private PairFiles pairFiles;
     private boolean pairedPage;
     private final java.util.ArrayList<View> frozenButtons=new java.util.ArrayList<>();
-    private boolean verifiedInline;
+    private volatile boolean deviceChanged;
     private void freezeButtons(View view){
         if(view instanceof Button && view.isEnabled() && !"preamp-sign".equals(view.getTag())){view.setEnabled(false);frozenButtons.add(view);}
         if(view instanceof android.view.ViewGroup){
@@ -99,7 +99,8 @@ public final class DeviceWorkbench extends AppearanceActivity {
         frozenButtons.clear();
     }
     private String[] names = new String[20];
-    private int selected = -1;
+    private int selected = -1, unverified = -1;
+    private String liveNote;
     private String exportData, fileTitle;
     private android.net.Uri document;
     private boolean comparing, audition;
@@ -142,6 +143,80 @@ public final class DeviceWorkbench extends AppearanceActivity {
     private Peq mapFileChannels(Peq value) {
         boolean swapped = records.getBoolean(routeKey() + "swapped", false);
         return value.group == 1 && value.parametric() && swapped ? value.swapChannels() : value.copy();
+    }
+
+    /** Another app can exchange the outputs, and a draft can predate the first reading. Keep each ear's filters on that ear. */
+    private void followRouting(boolean reported, EqSnapshot state) {
+        String k = workspaceKey(1), swapped = routeKey() + "swapped";
+        Boolean stored = records.contains(swapped) ? (Boolean) records.getBoolean(swapped, false) : null;
+        Peq match = storedPeq(1, k + ".draft"), live = PeqSession.block(state, 1);
+        PeqSession held = storedSession(1);
+        ChannelRouting.Turn turn = ChannelRouting.follow(stored, reported,
+                records.getBoolean(k + ".staged", false) || records.getBoolean(k + ".audition", false), match, held, live);
+        SharedPreferences.Editor e = records.edit().putBoolean(swapped, reported);
+        if (turn.records) turnRecords(e);
+        if (turn.copyDevice) {
+            int selector = PeqSession.selector(state, 1);
+            for (String part : new String[] {".original", ".confirmed", ".draft"}) e.putString(k + part, enc(live));
+            if (held.originalSelector != selector) e.putInt(k + ".selector", selector)
+                    .remove(k + ".document").remove(k + ".titleEdited").putString(k + ".title", GROUPS[1]);
+        }
+        if (turn.draft) e.putString(k + ".draft", enc(match.swapChannels()));
+        if (turn.confirmed) e.putString(k + ".confirmed", enc(held.confirmed.swapChannels()));
+        e.apply();
+        // The A/B sides are stored by ear, so they are mapped again for the new order too.
+        if (Boolean.TRUE.equals(stored) != reported) loadWorkspace();
+    }
+    /** Everything Channel Match can bring back later: Undo, Redo, the reload point and an unfinished blind round. */
+    private void turnRecords(SharedPreferences.Editor e) {
+        String k = workspaceKey(1);
+        EqEditHistory steps = new EqEditHistory();
+        steps.reload(1, records.getString(k + ".editUndo", ""), records.getString(k + ".editRedo", ""));
+        steps.swapChannels();
+        e.putString(k + ".editUndo", steps.undoBlocks()).putString(k + ".editRedo", steps.redoBlocks());
+        for (String part : new String[] {".reload", ".blind.0", ".blind.1"}) {
+            Peq value = storedPeq(1, k + part);
+            if (value != null && value.parametric()) e.putString(k + part, enc(value.swapChannels()));
+        }
+    }
+    private Peq storedPeq(int g, String key) {
+        String data = records.getString(key, null);
+        return data == null ? null : new Peq(g, Base64.getDecoder().decode(data));
+    }
+    private PeqSession storedSession(int g) {
+        String k = workspaceKey(g);
+        Peq original = storedPeq(g, k + ".original");
+        if (original == null) return null;
+        PeqSession held = new PeqSession(g, records.getInt(k + ".selector", -1), original);
+        Peq confirmed = storedPeq(g, k + ".confirmed");
+        if (confirmed != null) held.confirmed = confirmed;
+        held.pending = storedPeq(g, k + ".pending");
+        held.saveTarget = records.getInt(k + ".target", -1);
+        held.newSlotName = records.getString(k + ".newName", null);
+        held.previousSlotName = records.getString(k + ".oldName", null);
+        return held;
+    }
+
+    /** The name, file and pair of a stage's draft, so Undo can bring them back together with its filters. */
+    static EqEditHistory.Source source(SharedPreferences records, String device, int g) {
+        String k = device + "." + g, pair = device + ".0.pairName", reload = records.getString(k + ".reload", null);
+        return new EqEditHistory.Source(records.getString(k + ".title", GROUPS[g]), records.getString(k + ".document", null),
+                records.getBoolean(k + ".titleEdited", false), records.getString(pair, null),
+                records.getString(pair + ".draftTitle", null),
+                reload == null ? null : new Peq(g, Base64.getDecoder().decode(reload)));
+    }
+    private EqEditHistory.Source source(int g) { return source(records, address == null ? "offline" : address, g); }
+    private void putSource(SharedPreferences.Editor e, int g, EqEditHistory.Source from) {
+        String k = workspaceKey(g);
+        e.putString(k + ".title", from.name == null ? GROUPS[g] : from.name).putString(k + ".document", from.document)
+                .putBoolean(k + ".titleEdited", from.renamed);
+        if (from.reload == null) e.remove(k + ".reload"); else e.putString(k + ".reload", enc(from.reload));
+    }
+    /** Marks the steps of one action, so the stages it replaced together also go back together. */
+    private static String newLoad() { return Long.toString(System.nanoTime(), 36); }
+    private boolean unfinished(int g) {
+        String k = workspaceKey(g);
+        return records.contains(k + ".pending") || records.getInt(k + ".target", -1) >= 0;
     }
 
     int editorBank() { return group; }
@@ -238,11 +313,13 @@ public final class DeviceWorkbench extends AppearanceActivity {
         int tab = devicePage ? LabStyle.HEADPHONES : audio ? LabStyle.AUDIO : LabStyle.EQ;
         LabStyle.nav(this, root, tab, d -> {
             if (d != tab && (!workerOutstanding || statusPoll)) {
-                if (audition) note("End the comparison to restore your saved preset first.");
+                Runnable go = () -> CompanionNavigation.go(this, d, address);
+                if (audition) askToEnd(go, go);
                 else CompanionNavigation.go(this, d, address);
             }
         });
         draw();
+        if (state != null) scroll.restorePosition(state.getInt("scrollY"));
     }
     private void importLibrary(){
         if(comparing || recoveryInEitherStage() || routingPending()){feedback="Finish the current device operation before loading a library draft.";return;}
@@ -258,10 +335,11 @@ public final class DeviceWorkbench extends AppearanceActivity {
             SharedPreferences.Editor e=records.edit().remove(pairKey());
             if(stages[0]!=null && stages[1]!=null)e.putString(pairTitleKey(),title);
             else e.remove(pairTitleKey());
-            for(int i=0;i<2;i++)if(stages[i]!=null)stageLocally(e,i,stages[i]);
+            String load=newLoad();
+            for(int i=0;i<2;i++)if(stages[i]!=null)stageLocally(e,i,stages[i],load);
             e.apply();group=stages[0]==null?1:0;channel=0;loadWorkspace();
             graphInputs.useFit(getIntent().getStringExtra("graphInputs"));
-            feedback="Library draft loaded.";
+            feedback="Library EQ loaded as a phone draft. Undo brings back the earlier draft.";
         }catch(IllegalArgumentException e){feedback=e.getMessage();}
     }
     private void importFromTuning() {
@@ -274,14 +352,15 @@ public final class DeviceWorkbench extends AppearanceActivity {
             String title = getIntent().getStringExtra("tuningName");
             if(title==null || title.trim().isEmpty())title="Library EQ";
             SharedPreferences.Editor edit = records.edit().remove(pairKey()).remove(pairTitleKey());
-            stageLocally(edit, 0, new PairedPresets.Stage(imported, title, null));
+            stageLocally(edit, 0, new PairedPresets.Stage(imported, title, null), null);
             String transferId = getIntent().getStringExtra("tuningId");
             if (transferId != null) edit.putString("receivedTuningId", transferId);
             edit.apply();
+            reloadEdits(0);
             draft = imported;
             fileTitle = title;
             document = null;
-            feedback = "Imported from Tuning. Review the filters before trying them on the 5K.";
+            feedback = "Imported from Tuning as a phone draft. Undo brings back the earlier draft.";
         } catch (IllegalArgumentException error) {
             feedback = "Could not import this EQ. " + error.getMessage();
         }
@@ -297,9 +376,8 @@ public final class DeviceWorkbench extends AppearanceActivity {
         return new Peq(group, Base64.getDecoder().decode(s));
     }
     private void loadWorkspace() {
-        verifiedInline=false;
         String key = key();
-        edits[group].reload(group, records.getString(key + ".editUndo", ""), records.getString(key + ".editRedo", ""));
+        reloadEdits(group);
         fileTitle = records.getString(key + ".title", GROUPS[group]);
         String uri = records.getString(key + ".document", null);
         document = uri == null ? null : android.net.Uri.parse(uri);
@@ -325,18 +403,10 @@ public final class DeviceWorkbench extends AppearanceActivity {
         selected = -1;
         names = new String[20];
         draft = Peq.flat(group);
-        String original = records.getString(key + ".original", null);
-        if (original != null) {
-            session = new PeqSession(group, records.getInt(key + ".selector", -1), dec(original));
-            session.confirmed = dec(records.getString(key + ".confirmed", original));
-            String pending = records.getString(key + ".pending", null);
-            if (pending != null)
-                session.pending = dec(pending);
-            session.saveTarget = records.getInt(key + ".target", -1);
-            session.newSlotName = records.getString(key + ".newName", null);
-            session.previousSlotName = records.getString(key + ".oldName", null);
+        unverified = records.getInt(key + ".unverified", -1);
+        session = storedSession(group);
+        if (session != null)
             draft = session.pending == null ? session.confirmed.copy() : session.pending.copy();
-        }
         String saved = records.getString(key + ".draft", null);
         if (saved != null)
             draft = dec(saved);
@@ -362,15 +432,64 @@ public final class DeviceWorkbench extends AppearanceActivity {
                 .putString(key() + ".editUndo", edits[group].undoBlocks())
                 .putString(key() + ".editRedo", edits[group].redoBlocks()).apply();
     }
-    private void clearWorkspace() {
+    /** Start again from what the 5K holds. The draft stays in the editor, or moves into Undo. */
+    private void readDeviceAgain(boolean keep) {
+        if (busy || address == null || audition || routingPending()) return;
+        refresh(keep);
+    }
+    /** Runs after the 5K was read, so a lost connection leaves the recovery point as it was. */
+    private void adoptDevice(boolean keep, Peq live) throws IOException {
+        String k = key();
+        int slot = PeqSession.unverifiedSlot(session, selected);
         SharedPreferences.Editor e = records.edit();
-        edits[group].clear();
-        liveOnStage[group] = false;
-        for (String part :
-                new String[] {"original", "selector", "confirmed", "pending", "target", "newName", "oldName", "draft", "staged", "editUndo", "editRedo", "titleEdited", "document", "title"})
-            e.remove(key() + "." + part);
+        if (slot < 0) e.remove(k + ".unverified"); else e.putInt(k + ".unverified", slot);
+        if (keep) e.putBoolean(k + ".staged", true);
+        else {
+            if (!draft.same(live)) edits[group].replaced(draft, source(group), null);
+            e.remove(k + ".staged").remove(k + ".titleEdited").remove(k + ".document")
+                    .putString(k + ".title", GROUPS[group]).putString(k + ".reload", enc(live));
+            draft = live.copy();
+            document = null;
+            fileTitle = GROUPS[group];
+        }
+        session = PeqSession.adopt(session, group, selected, live);
+        unverified = slot;
         e.apply();
-        loadWorkspace();
+        persist(session);
+        keepDraft();
+        liveOnStage[group] = false;
+        deviceChanged = false;
+    }
+    private void confirmDeviceEq() { confirmDeviceEq(false); }
+    private void confirmDeviceEq(boolean keep) {
+        String loss = session == null ? null : session.unfinishedLoss();
+        if (keep && loss == null) { readDeviceAgain(true); return; }
+        String effect = keep ? "Your draft stays in the editor and does not play until you play it."
+                : "It replaces this draft in the editor. Undo brings the draft back.";
+        new AlertDialog.Builder(this).setTitle(keep ? "Keep your draft?" : "Use the EQ on the 5K?")
+                .setMessage(loss == null ? effect : loss + "\n\n" + effect)
+                .setPositiveButton(keep ? "Keep My Draft" : "Use 5K EQ", (d, w) -> readDeviceAgain(keep))
+                .setNegativeButton("Cancel", null).show();
+    }
+    /** Where this EQ is: a phone draft, the working EQ on the 5K, or a saved slot. */
+    private String place() { return place(group); }
+    private String place(int g) {
+        boolean on = recent != null && (recent.enabledStages() & (1 << g)) != 0;
+        if (g == group) return PeqSession.place(fresh, on, session, draft, selected, unverified);
+        PeqSession held = storedSession(g);
+        if (held != null && held.unfinished()) return PeqSession.place(false, on, held, shown(g), -1, -1);
+        if (!fresh || recent == null) return PeqSession.place(false, on, null, shown(g), -1, -1);
+        int slot = PeqSession.selector(recent, g);
+        return PeqSession.place(true, on, new PeqSession(g, slot, PeqSession.block(recent, g)), shown(g), slot,
+                records.getInt(workspaceKey(g) + ".unverified", -1));
+    }
+    private void clearUnverified() {
+        unverified = -1;
+        records.edit().remove(key() + ".unverified").apply();
+    }
+    private boolean draftWaits() {
+        return fresh && session != null && !session.unfinished()
+                && draft.parametric() && !draft.same(session.confirmed);
     }
     @Override
     protected void onSaveInstanceState(Bundle b) {
@@ -385,6 +504,7 @@ public final class DeviceWorkbench extends AppearanceActivity {
         b.putBoolean("usbPage",usbPage);
         b.putInt("audioPanel", audioPanel);
         b.putInt("usbPanel", usbPanel);
+        b.putInt("scrollY", scroll.getScrollY());
         b.putInt("group", group);
         b.putInt("channel", channel);
         b.putByteArray("draft", draft.bytes);
@@ -487,6 +607,7 @@ public final class DeviceWorkbench extends AppearanceActivity {
                 result = job.run(generation);
             } catch (Exception e) {
                 ok = false;
+                deviceChanged |= e instanceof PeqSession.Changed;
                 result = e.getMessage();
                 if (result == null || result.trim().isEmpty())
                     result = "The control connection ended. Close other controllers and refresh.";
@@ -535,7 +656,7 @@ public final class DeviceWorkbench extends AppearanceActivity {
                 if(typing && success){
                     feedback=outcome;
                     if(!draft.same(session.confirmed)){applyLiveEq(true);return;}
-                    liveOnStage[group]=false;verifiedInline=true;inlineStatus.verified();updateInlineCommands();
+                    liveOnStage[group]=false;inlineStatus.verified(place());updateInlineCommands();
                 }else if (!quiet || !success || (changed && !dragging)) {
                     feedback = outcome;
                     draw();
@@ -559,7 +680,7 @@ public final class DeviceWorkbench extends AppearanceActivity {
         if (Build.VERSION.SDK_INT >= 31
                 && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)
                         != PackageManager.PERMISSION_GRANTED)
-            throw new IOException("Grant Nearby devices on the Presets screen first.");
+            throw new IOException("Allow Nearby devices under Switch device on the home screen to connect to the 5K.");
         BluetoothManager manager = getSystemService(BluetoothManager.class);
         BluetoothAdapter adapter = manager == null ? null : manager.getAdapter();
         if (adapter == null)
@@ -595,10 +716,13 @@ public final class DeviceWorkbench extends AppearanceActivity {
     private static String slotName(GaiaProbe.Connection link, int g, int slot) throws IOException {
         return PresetDirectory.readName(link,g,slot);
     }
-    private void refresh() {
+    private void refresh() { refresh(null); }
+    /** adopt continues from the EQ on the 5K: true keeps the draft, false replaces it, null only reads. */
+    private void refresh(Boolean adopt) {
         if (address == null || busy)
             return;
         disconnected=false;
+        deviceChanged=false;
         if (usbPage) {
             work("Read USB and microphone", g -> {
                 closeAudioLink();
@@ -622,11 +746,8 @@ public final class DeviceWorkbench extends AppearanceActivity {
                 loadWorkspace();
                 EqSnapshot state = snapshot(link);
                 recent=state;
-                if (group == 1 || group == 0 && !records.contains(routeKey() + "swapped")) {
-                    routingShown = link.channelsSwapped();
-                    if (!routingPending())
-                        records.edit().putBoolean(routeKey() + "swapped", routingShown).apply();
-                }
+                routingShown = link.channelsSwapped();
+                if (!routingPending()) followRouting(routingShown, state);
                 if (routingPending() && group == 1) {
                     fresh = true;
                     return "Channel swap was interrupted. Finish it to verify routing and both PEQs.";
@@ -650,6 +771,8 @@ public final class DeviceWorkbench extends AppearanceActivity {
                 hardwareTitles[other] = otherTitle;
                 names = list;
                 selected = PeqSession.selector(state, group);
+                if (unverified >= 0 && unverified != selected) clearUnverified();
+                if (adopt != null) adoptDevice(adopt, live);
                 if (session!=null && session.originalSelector!=selected && selected<42
                         && session.pending==null && session.saveTarget<0 && !records.getBoolean(key()+".staged",false)
                         && draft.same(session.confirmed) && session.confirmed.same(session.original)) {
@@ -679,7 +802,7 @@ public final class DeviceWorkbench extends AppearanceActivity {
                     session.guard(state,false);
                 fresh = true;
                 String linkedMessage = records.getBoolean(workspaceKey(0)+".staged",false)
-                        || records.getBoolean(workspaceKey(1)+".staged",false) ? null : trackUsrSlot(state);
+                        || records.getBoolean(workspaceKey(1)+".staged",false) ? null : trackUsrSlot(state,null);
                 if (linkedMessage != null) return linkedMessage;
                 return live.parametric()
                         ? ""
@@ -739,17 +862,24 @@ public final class DeviceWorkbench extends AppearanceActivity {
     }
     private void adoptCurrentRouting() {
         new AlertDialog.Builder(this).setTitle("Use the current 5K settings?")
-            .setMessage("End this interrupted swap and replace the editor draft with the routing and filters currently on the 5K.")
+            .setMessage("End this interrupted swap and replace the editor draft with the routing and filters currently on the 5K. Undo brings the draft back.")
             .setNegativeButton("Cancel", null).setPositiveButton("Use current settings", (dialog, which) -> work("Read current channel routing", g -> {
                 String k = routeKey();
                 try (GaiaProbe.Connection link = open(g)) {
                     EqSnapshot live = snapshot(link);
                     boolean swapped = link.channelsSwapped();
-                    Peq active = PeqSession.block(live, 1);
+                    Peq active = PeqSession.block(live, 1), earlier = draft;
+                    EqEditHistory.Source from = source(1);
+                    boolean turned = swapped != records.getBoolean(k + "swapped", false);
+                    if (turned) {
+                        edits[1].swapChannels();
+                        from = from.swapChannels();
+                        if (earlier.parametric()) earlier = earlier.swapChannels();
+                    }
                     int selector = PeqSession.selector(live, 1);
                     PeqSession adopted = new PeqSession(1, selector, active);
                     persist(adopted);
-                    if (!records.edit().putString(key() + ".draft", enc(active)).remove(key() + ".staged")
+                    if (!records.edit().putString(key() + ".draft", enc(active)).remove(key() + ".staged").remove(key() + ".reload")
                              .remove(key() + ".document").putString(key() + ".title", GROUPS[1])
                              .remove(k + "target").remove(k + "config").remove(k + "usr").remove(k + "spk")
                              .remove(k + "draft").putBoolean(k + "swapped", swapped).commit())
@@ -761,7 +891,7 @@ public final class DeviceWorkbench extends AppearanceActivity {
                     draft = active;
                     recent = live;
                     routingShown = swapped;
-                    edits[1].clear();
+                    if (!earlier.same(active)) edits[1].replaced(earlier, from, null);
                     keepDraft();
                     fresh = true;
                 }
@@ -814,14 +944,15 @@ public final class DeviceWorkbench extends AppearanceActivity {
                 recent = after;
                 selected = PeqSession.selector(after, 1);
             }
-            if (!records.edit().putBoolean(k + "swapped", target).putString(key() + ".draft", enc(nextDraft))
+            SharedPreferences.Editor done = records.edit();
+            turnRecords(done);
+            if (!done.putBoolean(k + "swapped", target).putString(key() + ".draft", enc(nextDraft))
                       .remove(k + "target").remove(k + "config").remove(k + "usr")
                       .remove(k + "spk").remove(k + "draft").commit())
                 throw new IOException("Finish the channel swap again to verify the saved state.");
             routingShown = target;
-            edits[1].clear();
+            reloadEdits(1);
             draft = nextDraft;
-            keepDraft();
             for (int i = 0; i < 2; i++)
                 if (pair[i] != null) pair[i] = pair[i].swapChannels();
             fresh = true;
@@ -832,6 +963,8 @@ public final class DeviceWorkbench extends AppearanceActivity {
 
     private void applyLiveEq(){applyLiveEq(false);}
     private void applyLiveEq(boolean typing) {
+        final String done = liveNote == null ? "Live EQ · Unsaved" : liveNote;
+        liveNote = null;
         if (!fresh || busy || address == null || session == null || session.saveTarget >= 0
                 || comparing || audition || routingPending() || !draft.parametric()) return;
         if (session.pending == null && draft.same(session.confirmed)) {
@@ -848,7 +981,7 @@ public final class DeviceWorkbench extends AppearanceActivity {
             }
             if(!typing)liveOnStage[group] = false;
             fresh = true;
-            return "Live EQ · Unsaved";
+            return done;
         });
     }
 
@@ -860,6 +993,7 @@ public final class DeviceWorkbench extends AppearanceActivity {
     private void restore() {
         if (!canReset()) return;
         final Peq previous = draft.copy();
+        final EqEditHistory.Source from = source(group);
         feedback = "Reading saved EQ…";
         work("Reset to saved EQ", g -> {
             ensureWrite();
@@ -885,7 +1019,9 @@ public final class DeviceWorkbench extends AppearanceActivity {
                 records.edit().remove(key()+".staged").remove(key()+".titleEdited")
                         .remove(key()+".document").putString(key()+".title",fileTitle).apply();
                 draft = saved;
-                edits[group].record(previous, draft);
+                if (!previous.same(saved)) edits[group].replaced(previous, from, null);
+                records.edit().putString(key() + ".reload", enc(saved)).apply();
+                clearUnverified();
                 liveOnStage[group] = false;
                 keepDraft();
                 recent = after;
@@ -909,7 +1045,11 @@ public final class DeviceWorkbench extends AppearanceActivity {
     }
     private void selectEqPage(int destination) {
         if (busy) return;
-        if (audition) { note("End the comparison to restore your saved preset first."); return; }
+        if (audition) {
+            if (destination != LabStyle.BLIND) askToEnd(() -> selectEqPage(destination),
+                    destination == LabStyle.EQ ? null : () -> CompanionNavigation.go(this, destination, address));
+            return;
+        }
         if (routingPending() || session != null && (session.pending != null || session.saveTarget >= 0)) {
             note("Finish the pending device operation in Filters first.");
             return;
@@ -938,14 +1078,8 @@ public final class DeviceWorkbench extends AppearanceActivity {
                 .setOnMenuItemClickListener(item -> { showPresetHistory(activeSlot); return true; });
         menu.getMenu().add("Refresh from 5K").setEnabled(address != null)
                 .setOnMenuItemClickListener(item -> { refresh(); return true; });
-        if (session != null && !fresh && session.saveTarget < 0 && session.pending == null)
-            menu.getMenu().add("Reopen current preset…").setOnMenuItemClickListener(item -> {
-                new AlertDialog.Builder(this).setTitle("Discard this editor draft?")
-                        .setMessage("Read the EQ currently playing on the 5K.")
-                        .setPositiveButton("Reopen", (d, w) -> { clearWorkspace(); refresh(); })
-                        .setNegativeButton("Cancel", null).show();
-                return true;
-            });
+        if (session != null && address != null && (!fresh || draftWaits()))
+            menu.getMenu().add("Use the EQ on the 5K…").setOnMenuItemClickListener(item -> { confirmDeviceEq(); return true; });
         menu.show();
     }
 
@@ -1015,7 +1149,8 @@ public final class DeviceWorkbench extends AppearanceActivity {
         String title=names[slot];
         String action=destination>=0?"Move":remove?"Remove":"Reset to Flat";
         String detail=destination>=0?"The filters and name will move to slot "+(destination+1)+"."
-                :remove?"This replaces the filters with Flat and clears the slot name.":"This replaces the saved filters with Flat.";
+                :(remove?"This replaces the filters with Flat and clears the slot name.":"This replaces the saved filters with Flat.")
+                        +" The current filters stay in this slot’s preset history on this phone.";
         new AlertDialog.Builder(this).setTitle(action+" · "+slot(slot))
                 .setMessage(detail+" Pause your audio first. The 5K selects presets temporarily to verify the save.")
                 .setNegativeButton("Cancel",null).setPositiveButton(action,(d,i)->work(action,g->{
@@ -1025,7 +1160,9 @@ public final class DeviceWorkbench extends AppearanceActivity {
                         session.guard(before,false);
                         if(PeqSession.selector(before,group)!=selected)
                             throw new IOException("The active slot changed. Refresh before continuing.");
-                        EqSnapshot after=PresetDirectory.organize(link,before,group,slot,destination,title,remove);
+                        boolean swapped=link.channelsSwapped();
+                        EqSnapshot after=PresetDirectory.organize(link,before,group,slot,destination,title,remove,
+                                saved->history.remember(key(),22+slot,title,saved,swapped));
                         if(remove)names[slot]=null;
                         if(destination>=0)names[destination]=title;
                         if(group==0){
@@ -1036,9 +1173,11 @@ public final class DeviceWorkbench extends AppearanceActivity {
                             records.edit().putInt(key()+".defaultSlot",destination).apply();
                         int active=PeqSession.selector(after,group);
                         if(active!=selected || !PeqSession.block(after,group).same(session.confirmed)){
-                            selected=active;draft=PeqSession.block(after,group);
+                            Peq loaded=PeqSession.block(after,group);
+                            if(!draft.same(loaded))edits[group].replaced(draft,source(group),null);
+                            selected=active;draft=loaded;
                             session=new PeqSession(group,active,draft);persist(session);
-                            fileTitle=activeTitle(active);document=null;edits[group].clear();
+                            fileTitle=activeTitle(active);document=null;
                             records.edit().remove(key()+".document").remove(key()+".titleEdited")
                                     .putString(key()+".title",fileTitle).putString(key()+".reload",enc(draft)).apply();
                             keepDraft();
@@ -1101,7 +1240,7 @@ public final class DeviceWorkbench extends AppearanceActivity {
                     android.net.Uri renamed;
                     try { renamed=android.provider.DocumentsContract.renameDocument(getContentResolver(),original,wanted); }
                     catch(Exception error) { renamed=null; }
-                    if(renamed==null) throw new IOException("This location can’t rename the file. Use Tools → Export PEQ.");
+                    if(renamed==null) throw new IOException("This location can’t rename the file. Use Export to save a copy under another name.");
                     String actual=displayName(renamed);
                     library.renamed(original.toString(),renamed.toString(),stem(actual));
                     bindDocument(renamed,Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION,actual);
@@ -1147,13 +1286,23 @@ public final class DeviceWorkbench extends AppearanceActivity {
         body.addView(child, params);
     }
 
+    /** A draft or edit waits in this stage instead of what the 5K reported. */
+    private boolean edited(int g) {
+        String k=workspaceKey(g), data=records.getString(k+".draft",null);
+        return records.getBoolean(k+".staged",false) || data!=null && !data.equals(records.getString(k+".confirmed",data));
+    }
+    /** The filters this stage shows, in the 5K's channel order. */
+    private Peq shown(int g) {
+        if(g==group)return draft;
+        Peq stored=storedPeq(g,workspaceKey(g)+".draft");
+        return recent!=null && !edited(g) ? PeqSession.block(recent,g) : stored!=null ? stored : Peq.flat(g);
+    }
     private PairedPresets.Stage stage(int g) {
         String k=workspaceKey(g);
         if (g==group) return new PairedPresets.Stage(mapFileChannels(draft),fileTitle,document==null?null:document.toString());
         String data=records.getString(k+".draft",null);
-        boolean staged=records.getBoolean(k+".staged",false) || data!=null && !data.equals(records.getString(k+".confirmed",data));
-        Peq eq = recent!=null && !staged ? PeqSession.block(recent,g) : data!=null
-                ? new Peq(g,Base64.getDecoder().decode(data)) : Peq.flat(g);
+        boolean staged=edited(g);
+        Peq eq=shown(g);
         String title=records.getString(k+".title",GROUPS[g]), uri=records.getString(k+".document",null);
         if (recent!=null && !staged && hardwareTitles[g]!=null && (uri==null || !enc(eq).equals(data))) {
             title=hardwareTitles[g];
@@ -1220,16 +1369,16 @@ public final class DeviceWorkbench extends AppearanceActivity {
                 if(stages==null || recoveryInEitherStage()){note("Finish pending hardware recovery before opening a pair.");return;}
                 Peq[] drafts={pairedDraft(0,stages[0]),pairedDraft(1,stages[1])};
                 SharedPreferences.Editor e=records.edit().putString(pairKey(),name).remove(pairTitleKey());
-                storeStage(e,0,stages[0],drafts[0]);storeStage(e,1,stages[1],drafts[1]);e.apply();
-                Peq next = drafts[group];
-                edits[group].record(draft, next);
-                edits[1 - group].clear();
+                String load=newLoad();
+                storeStage(e,0,stages[0],drafts[0],load);storeStage(e,1,stages[1],drafts[1],load);e.apply();
+                reloadEdits(group);
                 liveOnStage[1 - group] = address != null;
-                draft = next;
+                draft = drafts[group];
                 fileTitle = stages[group].name;
-                keepDraft();
                 document=stages[group].uri==null?null:android.net.Uri.parse(stages[group].uri);
                 presetsOpen=false;
+                if (recent == null || !drafts[1 - group].same(PeqSession.block(recent, 1 - group)))
+                    liveNote = "EQ and Channel Match loaded. Open "+stageLabels()[1-group]+" to play it too.";
                 note("EQ and Channel Match loaded into the editor.");
                 scroll.top();
                 applyLiveEq();
@@ -1306,8 +1455,8 @@ public final class DeviceWorkbench extends AppearanceActivity {
             CompanionEditor.graph(body,ResponseTraces.Stage.PAIR,graphInputs,new PeqResponse(main.eq,0),
                     new PeqResponse(match.eq,0),new PeqResponse(match.eq,1));
         }
-        CompanionEditor.pairStage(body,"Main EQ",componentName(main,0),()->selectEqStage(0));
-        CompanionEditor.pairStage(body,"Channel Match",componentName(match,1),()->selectEqStage(1));
+        CompanionEditor.pairStage(body,"Main EQ",componentName(main,0)+"\n"+place(0),()->selectEqStage(0));
+        CompanionEditor.pairStage(body,"Channel Match",componentName(match,1)+"\n"+place(1),()->selectEqStage(1));
         text(body,"Save each stage to its own 5K slot. A paired file carries both stages together.",13);
     }
 
@@ -1343,8 +1492,8 @@ public final class DeviceWorkbench extends AppearanceActivity {
                 && (session==null || session.saveTarget<0) && draft.hasFilters())
             setEditedDraft(draft.clearFilters());
     }
-    private void stageLocally(SharedPreferences.Editor e,int g,PairedPresets.Stage stage) {
-        storeStage(e,g,stage,mapFileChannels(stage.eq));
+    private void stageLocally(SharedPreferences.Editor e,int g,PairedPresets.Stage stage,String load) {
+        storeStage(e,g,stage,mapFileChannels(stage.eq),load);
     }
     private Peq pairedDraft(int g,PairedPresets.Stage stage) {
         Peq portable=mapFileChannels(stage.eq);
@@ -1353,32 +1502,43 @@ public final class DeviceWorkbench extends AppearanceActivity {
                 : verified!=null ? new Peq(g,Base64.getDecoder().decode(verified)) : null;
         return destination==null ? portable : destination.withPortableSettings(portable);
     }
-    private void storeStage(SharedPreferences.Editor e,int g,PairedPresets.Stage stage,Peq value) {
+    private void storeStage(SharedPreferences.Editor e,int g,PairedPresets.Stage stage,Peq value,String load) {
         String k=workspaceKey(g);
-        e.remove(k + ".editUndo").remove(k + ".editRedo");
+        e.putString(k + ".editUndo", EqEditHistory.replacing(g, records.getString(k + ".editUndo", ""), shown(g), source(g), load))
+                .remove(k + ".editRedo").remove(k + ".titleEdited");
         e.putString(k+".reload",enc(value)).putString(k+".draft",enc(value)).putBoolean(k+".staged",true)
                 .putString(k+".title",stage.name).putString(k+".document",stage.uri);
+    }
+    private void reloadEdits(int g) {
+        String k = workspaceKey(g);
+        edits[g].reload(g, records.getString(k + ".editUndo", ""), records.getString(k + ".editRedo", ""));
     }
     private String usrSlotKey(int raw) {
         return address==null || raw<22 || raw>=42 ? null : address+"/USR/"+raw;
     }
-    private String recallCompanion(String source) {
+    private String recallCompanion(String source,String load) {
         String name=library.linked(source);
         PairedPresets.Stage[] stages=name==null?null:library.read(name);
-        if(stages==null) {records.edit().remove(pairKey()).apply();return null;}
+        if(stages==null) {records.edit().remove(pairKey()).remove(pairTitleKey()).apply();return null;}
         if(recoveryInEitherStage()) return "Paired Channel Match is available after the pending hardware operation.";
-        SharedPreferences.Editor e=records.edit().putString(pairKey(),name).remove(pairTitleKey());
+        String k=workspaceKey(1);
+        if(EqEditHistory.edited(records.getBoolean(k+".staged",false),storedPeq(1,k+".draft"),storedPeq(1,k+".reload"))) {
+            // This Main EQ now sits beside another Match, so no saved pair describes the two.
+            records.edit().remove(pairKey()).remove(pairTitleKey()).apply();
+            return "Your edited Channel Match draft is kept. Open "+name+" from Presets to use its Channel Match.";
+        }
         Peq match=pairedDraft(1,stages[1]);
-        storeStage(e,1,stages[1],match);e.apply();
-        if(group==1) { draft=match; fileTitle=stages[1].name;
+        SharedPreferences.Editor e=records.edit().putString(pairKey(),name).remove(pairTitleKey());
+        storeStage(e,1,stages[1],match,load);e.apply();
+        if(group==1) { reloadEdits(1); draft=match; fileTitle=stages[1].name;
             document=stages[1].uri==null?null:android.net.Uri.parse(stages[1].uri); }
         return "Paired Channel Match loaded as a draft · "+name;
     }
-    private String trackUsrSlot(EqSnapshot state) {
+    private String trackUsrSlot(EqSnapshot state,String load) {
         int raw=PeqSession.selector(state,0);
         if(raw==255 || records.getInt(workspaceKey(0)+".seenSlot",-1)==raw) return null;
         records.edit().putInt(workspaceKey(0)+".seenSlot",raw).apply();
-        return recallCompanion(usrSlotKey(raw));
+        return recallCompanion(usrSlotKey(raw),load);
     }
     private void captureSide(int i, Peq p, String name) {
         pair[i] = p.copy();
@@ -1434,7 +1594,7 @@ public final class DeviceWorkbench extends AppearanceActivity {
             text(body,"Play any track. Main EQ switches while your current Channel Match stays fixed.",14);
         if (round == null && !audition) {
             Switch mode = new Switch(this);
-            LabStyle.toggleLabel(mode,"Blind A/B",blind);
+            LabStyle.toggleLabel(mode,"Hide names",blind);
             LabStyle.toggle(mode);
             mode.setChecked(blind);
             mode.setEnabled(!busy);
@@ -1556,15 +1716,29 @@ public final class DeviceWorkbench extends AppearanceActivity {
     }
     private void leaveAudition() {
         new AlertDialog.Builder(this).setTitle("Leave the current EQ on your 5K?")
-                .setMessage("The original preset will no longer be restored by this comparison. Your saved slots and PEQ files stay available.")
+                .setMessage((session.unfinishedLoss() == null ? "" : session.unfinishedLoss() + "\n\n")
+                        + "The original preset will no longer be restored by this comparison. Your saved slots and PEQ files stay available.")
                 .setNegativeButton("Cancel",null).setPositiveButton("Leave current EQ",(d,w) -> {
                     try { markAudition(false); }
                     catch (IOException e) { note(e.getMessage()); return; }
                     closeComparisonLink();
-                    clearWorkspace();
                     exitComparison();
-                    refresh();
+                    readDeviceAgain(false);
                 }).show();
+    }
+    /** leave goes to the chosen screen and keeps the comparison for later. */
+    private void askToEnd(Runnable next, Runnable leave) {
+        if (busy || session == null) return;
+        String earlier = activeTitle(session.originalSelector);
+        AlertDialog.Builder ask = new AlertDialog.Builder(this).setTitle("End and restore?")
+                .setMessage(fresh ? "The 5K is playing a temporary EQ. Ending loads "+earlier+" again and checks it on the 5K."
+                        : "The 5K is not connected and may still play the temporary EQ. "+earlier
+                                +" can only be loaded again after it reconnects.")
+                .setNegativeButton(fresh ? "Keep listening" : "Stay here", null)
+                .setPositiveButton("End and restore", (d, w) -> endComparison(next));
+        // Without a connection nothing can be restored yet. The home screen keeps the reminder.
+        if (leave != null && !fresh) ask.setNeutralButton("Leave for now", (d, w) -> leave.run());
+        ask.show();
     }
     private void endComparison(){endComparison(null);}
 
@@ -1601,7 +1775,7 @@ public final class DeviceWorkbench extends AppearanceActivity {
     @Override public void onBackPressed() {
         if (usbPage) { showUsb(false); return; }
         if (busy && !audio) return;
-        if (audition) { note("End the comparison to restore your saved preset first."); return; }
+        if (audition) { askToEnd(null, super::onBackPressed); return; }
         if (comparing) { exitComparison(); return; }
         if (presetsOpen) { togglePresetPicker(); return; }
         super.onBackPressed();
@@ -1613,7 +1787,7 @@ public final class DeviceWorkbench extends AppearanceActivity {
             choices[i]=String.format(java.util.Locale.ROOT,"%02d   %s%s",i+1,
                     names[i]==null?"Empty slot":names[i].isEmpty()?"Unnamed preset":names[i],selected==22+i?"   · Active":"");
         new AlertDialog.Builder(this)
-                .setTitle("Save "+(group==0?"USR":"Speaker")+" EQ to slot")
+                .setTitle("Save "+stageLabels()[group]+" to a 5K slot")
                 .setItems(choices, (d, i) -> confirmSave(22 + i))
                 .setNegativeButton("Cancel", null)
                 .show();
@@ -1622,7 +1796,7 @@ public final class DeviceWorkbench extends AppearanceActivity {
         if(!fresh || busy || session==null)return;
         int i=target-22;
         if(names[i]==null) {
-            nameDialog("Name "+(group==0?"USR":"Speaker")+" slot "+(i+1),fileTitle,"Save to 5K",name->{
+            nameDialog("Name "+stageLabels()[group]+" slot "+(i+1),fileTitle,"Save to 5K",name->{
                 Peq.require(name.getBytes(StandardCharsets.UTF_8).length<=32,"Use at most 32 UTF-8 bytes for a 5K name.");
                 save(target,false,name);
             });
@@ -1630,7 +1804,7 @@ public final class DeviceWorkbench extends AppearanceActivity {
         }
         Peq previous = savedVersion(target);
         String comparison = previous == null
-                ? "Automatic history requires the saved slot to be loaded in the editor."
+                ? "The filters in this slot have not been read, so the app can’t keep a copy of them. Load the slot first to keep one."
                 : "The previous version will be kept on this phone.\n\n" + PresetDiff.describe(previous,draft);
         new AlertDialog.Builder(this)
                 .setTitle("Overwrite saved preset?")
@@ -1647,7 +1821,7 @@ public final class DeviceWorkbench extends AppearanceActivity {
     private Peq savedVersion(int target) {
         if (!fresh || busy || address == null || session == null || session.pending != null || session.saveTarget >= 0
                 || target < 22 || target >= 42 || names[target-22] == null || session.originalSelector != target
-                || (selected != target && selected != 255) || (group == 1 && routingShown == null)
+                || target == unverified || (selected != target && selected != 255) || (group == 1 && routingShown == null)
                 || !session.original.parametric()) return null;
         return session.original.copy();
     }
@@ -1695,6 +1869,7 @@ public final class DeviceWorkbench extends AppearanceActivity {
                         +"The current version will be kept in History.\n\n"+PresetDiff.describe(previous,restored))
                 .setPositiveButton("Restore to 5K",(dialog,index)->{
                     if (!previous.same(savedVersion(target))) return;
+                    edits[group].replaced(draft, source(group), null);
                     draft = restored;
                     document = null;
                     fileTitle = slot(target-22);
@@ -1716,7 +1891,8 @@ public final class DeviceWorkbench extends AppearanceActivity {
 
     private void save(int target, boolean verifyOnly,String newName,Peq reviewed,Peq filters) {
         if(!fresh || busy || session==null)return;
-        final Peq wanted=filters.copy();
+        final Peq wanted=filters.copy(), earlier=draft.copy();
+        final EqEditHistory.Source from=source(group);
         work("Save to preset slot", g -> {
             ensureWrite();
             try (GaiaProbe.Connection link = open(g)) {
@@ -1781,7 +1957,8 @@ public final class DeviceWorkbench extends AppearanceActivity {
                     fileTitle=actualName;
                 }
                 selected = target;
-                if (session.originalSelector != target) edits[group].clear();
+                if (!earlier.same(wanted)) edits[group].replaced(earlier, from, null);
+                clearUnverified();
                 liveOnStage[group] = false;
                 session = new PeqSession(group, target, wanted);
                 records.edit().remove(key()+".staged").remove(key()+".titleEdited").putString(key()+".title",fileTitle).apply();
@@ -1847,7 +2024,7 @@ public final class DeviceWorkbench extends AppearanceActivity {
             LinearLayout heading = new LinearLayout(this);
             heading.setGravity(Gravity.CENTER_VERTICAL);
             body.addView(heading);
-            TextView title = LabStyle.text(this, audio ? (usbPage ? "USB & microphone" : devicePage ? "Connection" : "Audio levels") : presetPreview?"Preset preview":blind() ? "Blind A/B" : "Compare EQ",
+            TextView title = LabStyle.text(this, audio ? (usbPage ? "USB & Microphone" : devicePage ? "Connection" : "Audio Levels") : presetPreview?"Preset Preview":blind() ? "Blind Comparison" : "Compare EQs",
                     24, LabStyle.INK, true);
             if (Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
             heading.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
@@ -1865,8 +2042,8 @@ public final class DeviceWorkbench extends AppearanceActivity {
             drawPower();
             inlineStatus=new FilterTable.SyncStatus(this,"5K");
             body.addView(inlineStatus);
-            if(verifiedInline && fresh && session!=null && draft.same(session.confirmed))inlineStatus.verified();
-            else inlineStatus.message(fresh?"":"Draft on this phone");
+            inlineStatus.message(busy?"":place());
+            if(draftWaits() && !busy && !routingPending())button(body,"Play "+stageLabels()[group]+" on 5K",this::applyLiveEq,true);
             hardwareSave=CompanionEditor.presetActions(body,false,!busy && !routingPending(),
                     this::togglePresetPicker,"Save to 5K",canStore,this::chooseSave,
                     !busy && !routingPending() && draft.parametric(),this::saveOnPhone);
@@ -1907,8 +2084,15 @@ public final class DeviceWorkbench extends AppearanceActivity {
         boolean editable = !busy && draft.parametric() && (session == null || session.saveTarget < 0);
         boolean ready = editable && fresh && session != null;
         EqEditHistory history = edits[group];
-        if (session != null && session.saveTarget >= 0)
+        if (deviceChanged && !fresh && !busy && session != null) {
+            text(body, "Choose which EQ to continue with. The 5K keeps playing its own EQ until you play the draft.", 14);
+            button(body, "Keep My Draft", () -> confirmDeviceEq(true), true);
+            action(body, "Use the EQ on the 5K", session.unfinished() ? this::confirmDeviceEq : () -> readDeviceAgain(false), true);
+        }
+        if (session != null && session.saveTarget >= 0) {
             button(body, "Verify save", () -> save(session.saveTarget, true), !busy && fresh);
+            action(body, "Stop verifying and use the EQ on the 5K…", this::confirmDeviceEq, !busy && address != null);
+        }
         if (!fresh && session != null && session.pending != null)
             button(body, "Read 5K to recover live EQ", this::refresh, !busy && address != null);
         else if (fresh && session != null && session.pending != null)
@@ -2073,12 +2257,16 @@ public final class DeviceWorkbench extends AppearanceActivity {
         new AlertDialog.Builder(this).setTitle("Save your choice")
             .setItems(new String[]{"On this phone","On 5K · Main EQ"},(dialog,index)->endComparison(()->{
                 if(index==1){saveAuditionToDevice(title,main);return;}
-                Peq match=mapFileChannels(PeqSession.block(recent,1));
+                Peq starting=mapFileChannels(PeqSession.block(recent,1));
+                // A paired preset holds parametric filters only.
+                boolean graphical=!starting.parametric();
+                Peq match=graphical?Peq.flat(1):starting;
                 nameDialog("Save on this phone",title,"Save",name->{
                     Runnable save=()->{
                         library.save(name,new PairedPresets.Stage[]{new PairedPresets.Stage(main,name,null),
-                                new PairedPresets.Stage(match,"Starting Channel Match",null)},null);
-                        phonePresets=true;presetQuery="";note("Preset saved on this phone.");
+                                new PairedPresets.Stage(match,graphical?"Flat Channel Match":"Starting Channel Match",null)},null);
+                        phonePresets=true;presetQuery="";note(graphical?"Preset saved on this phone with a flat Channel Match, because the 5K uses graphical EQ there."
+                                :"Preset saved on this phone.");
                     };
                     if(library.read(name)!=null)new AlertDialog.Builder(this).setTitle("Replace "+name+"?")
                             .setNegativeButton("Cancel",null).setPositiveButton("Replace",(d,w)->save.run()).show();
@@ -2101,6 +2289,9 @@ public final class DeviceWorkbench extends AppearanceActivity {
     }
 
     private void choosePreset(int target,String title){
+        final Peq earlier=draft.copy();
+        final EqEditHistory.Source from=source(group);
+        final String step=newLoad();
         Runnable load=()->work("Load device preset",generation->{
             ensureWrite();
             byte[] expected;
@@ -2121,15 +2312,17 @@ public final class DeviceWorkbench extends AppearanceActivity {
                 PeqSession next=new PeqSession(group,target,loaded);persist(next);
                 records.edit().putString(key()+".reload",enc(loaded)).apply();
                 session=next;selected=target;draft=loaded.copy();fresh=true;recent=after;
-                fileTitle=activeTitle(target);document=null;edits[group].clear();liveOnStage[group]=false;
+                fileTitle=activeTitle(target);document=null;liveOnStage[group]=false;
+                if(!earlier.same(loaded))edits[group].replaced(earlier,from,step);
+                clearUnverified();
                 records.edit().remove(key()+".document").remove(key()+".staged").remove(key()+".titleEdited").putString(key()+".title",fileTitle).apply();
                 keepDraft();presetsOpen=false;
-                String paired=trackUsrSlot(after);
+                String paired=trackUsrSlot(after,step);
                 return paired==null?"Loaded "+title:paired;
             }
         });
         if(selected==255 || records.getBoolean(key()+".staged",false))
-            new AlertDialog.Builder(this).setTitle("Load "+title+"?").setMessage("This replaces the working EQ in this bank.")
+            new AlertDialog.Builder(this).setTitle("Load "+title+"?").setMessage("This replaces the working EQ in this bank. Undo brings it back.")
                 .setNegativeButton("Cancel",null).setPositiveButton("Load",(d,w)->load.run()).show();
         else load.run();
     }
@@ -2215,8 +2408,7 @@ public final class DeviceWorkbench extends AppearanceActivity {
         return row;
     }
     private void segments(String[] options, int selected, java.util.function.IntConsumer select) {
-        LinearLayout row = new LinearLayout(this);
-        row.setBackground(LabStyle.box(this, LabStyle.PANEL, LabStyle.LINE, 8));
+        LinearLayout row = LabStyle.segments(this);
         LinearLayout.LayoutParams strip = new LinearLayout.LayoutParams(-1, -2);
         strip.topMargin = dp(5);
         body.addView(row, strip);
@@ -2248,14 +2440,14 @@ public final class DeviceWorkbench extends AppearanceActivity {
         if(draft.same(next))return;
         rememberStartingFilters();
         edits[group].record(draft,next);
-        draft=next;verifiedInline=false;liveOnStage[group]=fresh;
+        draft=next;liveOnStage[group]=fresh;
         records.edit().putBoolean(key()+".staged",true).apply();keepDraft();
         if(group==0)inlinePlot.update(new PeqResponse(draft,0),new PeqResponse[0]);
         else inlinePlot.update(null,new PeqResponse[]{new PeqResponse(draft,0),new PeqResponse(draft,1)});
         if(!busy){
             updateInlineCommands();
             if(fresh && session!=null)applyLiveEq(true);
-            else inlineStatus.message("Draft on phone");
+            else inlineStatus.message(place());
         }
     }
     private void updateInlineCommands(){
@@ -2273,17 +2465,44 @@ public final class DeviceWorkbench extends AppearanceActivity {
         changed();
     }
 
-    private void historyEdit(boolean undo) {
+    private void historyEdit(boolean back) {
         rememberStartingFilters();
-        draft = undo ? edits[group].undo(draft) : edits[group].redo(draft);
+        int other = 1 - group;
+        reloadEdits(other);
+        boolean both = !unfinished(other) && edits[group].movesWith(edits[other], back);
+        String load = edits[group].nextLoad(back);
+        // The other half of this load lies below later edits, so those stay and no pair describes the two stages.
+        boolean split = !both && edits[other].holds(load, back);
+        EqEditHistory.Step step = edits[group].move(back, draft, source(group));
+        SharedPreferences.Editor e = records.edit();
+        if (both) {
+            Peq held = shown(other), confirmed = storedPeq(other, workspaceKey(other) + ".confirmed");
+            EqEditHistory.Step second = edits[other].move(back, held, source(other));
+            String k = workspaceKey(other);
+            putSource(e, other, second.source);
+            e.putString(k + ".draft", enc(second.eq)).putBoolean(k + ".staged", !second.eq.same(confirmed))
+                    .putString(k + ".editUndo", edits[other].undoBlocks()).putString(k + ".editRedo", edits[other].redoBlocks());
+            liveOnStage[other] = address != null;
+        }
+        draft = step.eq;
+        if (step.source != null) {
+            putSource(e, group, step.source);
+            e.putString(pairKey(), split ? null : step.source.pair).putString(pairTitleKey(), split ? null : step.source.pairTitle);
+            fileTitle = step.source.name;
+            document = step.source.document == null ? null : android.net.Uri.parse(step.source.document);
+            liveNote = both ? "Main EQ and Channel Match are both back to the " + (back ? "earlier" : "later") + " EQ."
+                    : split ? stageLabels()[other] + " keeps its own later edits." : null;
+        }
+        e.apply();
+        String said = liveNote;
         changed();
+        if (!busy && said != null) { liveNote = null; note(said); }
     }
 
     private void changed() {
-        verifiedInline=false;
         records.edit().putBoolean(key()+".staged",true).apply();
         keepDraft();
-        feedback = fresh ? "Live EQ · Unsaved" : "Draft on phone";
+        feedback = fresh ? "Live EQ · Unsaved" : "";
         if (fresh && session != null && (!draft.same(session.confirmed) || session.pending != null)) applyLiveEq();
         else draw();
     }
@@ -2445,6 +2664,7 @@ public final class DeviceWorkbench extends AppearanceActivity {
             return;
         android.net.Uri uri = intent.getData();
         Peq base = draft.copy();
+        String load = newLoad();
         long started = android.os.SystemClock.elapsedRealtime();
         String file = exportData;
         exportData = null;
@@ -2486,10 +2706,10 @@ public final class DeviceWorkbench extends AppearanceActivity {
                 if (resultDraft != null && (request == SIDE_A || request == SIDE_B)) {
                     captureSide(request - SIDE_A, resultDraft, stem(resolvedName));
                 } else if (resultDraft != null) {
+                    edits[group].replaced(draft, source(group), load);
                     bindDocument(uri, intent.getFlags(), resolvedName);
-                    edits[group].record(draft, resultDraft);
                     draft = resultDraft;
-                    records.edit().putString(key()+".reload",enc(resultDraft)).apply();
+                    records.edit().putString(key()+".reload",enc(resultDraft)).remove(key()+".titleEdited").apply();
                     liveOnStage[group] = address != null;
                     records.edit().putBoolean(key()+".staged",true).apply();
                     keepDraft();
@@ -2500,7 +2720,7 @@ public final class DeviceWorkbench extends AppearanceActivity {
                     bindDocument(uri, intent.getFlags(), resolvedName);
                     records.edit().putString(key()+".reload",enc(draft)).apply();
                 }
-                String linked = request==IMPORT && group==0 && resultDraft!=null ? recallCompanion(uri.toString()) : null;
+                String linked = request==IMPORT && group==0 && resultDraft!=null ? recallCompanion(uri.toString(),load) : null;
                 note(linked!=null ? linked : (request == SIDE_A || request == SIDE_B) && resultDraft != null ? "Comparison EQ loaded." : outcome);
                 if (visible && address != null)
                     refresh();

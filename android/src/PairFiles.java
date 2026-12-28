@@ -106,7 +106,8 @@ final class PairFiles {
                     }
                     deliver(() -> report.accept("Paired EQ file exported."));
                 }
-            } catch (IOException | SecurityException failure) {
+            } catch (IOException | RuntimeException failure) {
+                // File providers can fail with more than an IOException.
                 deliver(() -> report.accept(failure.getMessage() == null ? "Could not open the paired EQ file." : failure.getMessage()));
             }
         });

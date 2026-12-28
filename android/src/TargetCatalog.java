@@ -206,7 +206,20 @@ public final class TargetCatalog {
     }
 
     private String get(String url,int limit)throws Exception{
+        // GitHub sometimes answers 5xx for a moment. Wait and ask again, as the website does.
+        if(url.startsWith("https://raw.githubusercontent.com/"))for(long wait:new long[]{700,2000})
+            try{return request(url,limit,false);}catch(ServiceBusy busy){Thread.sleep(wait);}
         return request(url,limit,false);
+    }
+
+    private static final class ServiceBusy extends IOException {
+        ServiceBusy(int status){super("Service returned "+status);}
+    }
+
+    /** What to tell the listener when a request fails while online. */
+    public static String problem(String key){
+        if(key.contains("headphone:"))return "Could not load this measurement. Try again.";
+        return key.isEmpty()?"Could not load the target list. Try again.":"Could not load this target. Try again.";
     }
 
     private String request(String url,int limit,boolean continueForm)throws Exception{
@@ -238,6 +251,7 @@ public final class TargetCatalog {
             }
             if(status==401)throw new WebsiteSessionRequired(u.getHost());
             if(status==403)throw new java.nio.file.AccessDeniedException(u.getHost());
+            if(status>=500)throw new ServiceBusy(status);
             if(status!=200)throw new IOException("Target service returned "+status);
             try(InputStream in=c.getInputStream()){return OfflineFitter.read(in,limit);}
         }finally{c.disconnect();}

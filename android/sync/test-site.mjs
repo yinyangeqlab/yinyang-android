@@ -1,11 +1,12 @@
 // Exercise actual route SQL and cryptography with isolated browser identities and an in-memory D1 adapter.
 import {DatabaseSync} from 'node:sqlite';
 import {build} from 'esbuild';
-import {readFileSync} from 'node:fs';
+import {readFileSync,readdirSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 import assert from 'node:assert/strict';
+import vm from 'node:vm';
 const site=process.env.YINYANG_COMPANION_SITE || fileURLToPath(new URL('../../work/companion-readonly-sync/site/',import.meta.url));
 const db=new DatabaseSync(':memory:');
 db.exec(`CREATE TABLE private_tester_devices(session_hash,invite_id,expires_at);
@@ -18,7 +19,9 @@ CREATE TABLE account_sync_permissions(subject_id,enabled,notice_version,consent_
 CREATE TABLE account_browser_sync(subject_id,epoch,revision,initialized,payload,updated_at);
 CREATE TABLE privacy_accounts(subject_id TEXT PRIMARY KEY); INSERT INTO privacy_accounts VALUES('A'),('B');
 CREATE TABLE submission_owners(subject_id,record_kind,record_id);`);
-for(const migration of ['0039_segmented_account_sync','0046_companion_library','0047_companion_preset_history'])db.exec(readFileSync(path.join(site,'drizzle/'+migration+'.sql'),'utf8'));
+const migrations=readdirSync(path.join(site,'drizzle')).filter(name=>/^\d+_(segmented_account_sync|companion_\w+)\.sql$/.test(name)).sort();
+assert.ok(migrations.length>=3,'account library migrations');
+for(const name of migrations)db.exec(readFileSync(path.join(site,'drizzle',name),'utf8'));
 globalThis.d1={
   async batch(statements){db.exec('BEGIN');try{const replies=[];for(const stmt of statements)replies.push(await stmt.run());db.exec('COMMIT');return replies;}catch(err){db.exec('ROLLBACK');throw err;}},
   prepare(sql){
@@ -46,7 +49,9 @@ const m={id:'m',name:'A measurement',type:'oe',points:[[20,0],[20000,0]],notes:'
 const values={[libKey]:JSON.stringify([eq]),[measKey]:JSON.stringify([m]),'target-lab-trials':'[]'};
 db.prepare('INSERT INTO account_browser_sync VALUES(?,?,?,?,?,?)').run('A','epoch',1,1,JSON.stringify(values),1);
 db.prepare('INSERT INTO account_browser_sync VALUES(?,?,?,?,?,?)').run('B','foreign',1,1,JSON.stringify({[libKey]:JSON.stringify([{...eq,name:'foreign account'}])}),1);
-const secret='12'.repeat(32),challenge=createHash('sha256').update(secret).digest('hex'),base='https://example.test',issued=Date.now();
+const keyOf=value=>createHash('sha256').update(value).digest('hex');
+let secret='12'.repeat(32),challenge=keyOf(secret);
+const base='https://example.test',issued=Date.now();
 const req=(token=secret)=>new Request(base+'/api/companion/library',{headers:{Authorization:'Bearer '+token}});
 const approve=(origin=base)=>grants.POST(new Request(base+'/api/companion/grants',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({action:'approve',issued,challenge})}));
 assert.equal((await lib.GET(req())).status,403);assert.equal((await approve('https://untrusted.test')).status,403);
@@ -85,8 +90,11 @@ assert.equal((await lib.DELETE(req())).status,200);assert.equal((await lib.GET(r
 console.log('PASS browser origin and approval, scope, isolation, both snapshot formats, number of grants, consent, pause, revocation and disconnect.');
 
 const send=(body,token=secret)=>lib.POST(new Request(base+'/api/companion/library',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)}));
-assert.equal((await approve()).status,200);assert.equal((await send({action:'backup'})).status,403);
-await lib.DELETE(req());
+// A disconnected code cannot be approved again, so every new link starts from a new secret.
+const relink=value=>{secret=value.repeat(32);challenge=keyOf(secret);};
+assert.equal((await approve()).status,409);
+relink('34');assert.equal((await approve()).status,200);assert.equal((await send({action:'backup'})).status,403);
+await lib.DELETE(req());relink('56');
 assert.equal((await grants.POST(new Request(base+'/api/companion/grants',{method:'POST',headers:{Origin:base,'Content-Type':'application/json'},body:JSON.stringify({action:'approve',issued,challenge,access:'edit-library-v1'})}))).status,200);
 db.exec('UPDATE privacy_sessions SET expires_at=0;UPDATE private_tester_devices SET expires_at=0');assert.equal((await lib.GET(req())).status,200);
 const main='Preamp: -1 dB\nFilter 1: ON PK Fc 1000 Hz Gain 1 dB Q 1',match='Channel: L\n'+main+'\nChannel: R\n'+main;
@@ -103,5 +111,46 @@ await ok(send({...write,revision:1}));
 const points=Array.from({length:12},(_,i)=>[20*1.5**i,i/2]);
 await ok(send({action:'measurement',name:'Stereo',device:'Test',rig:'Fixture',type:'oe',points,match:{leftPoints:points,rightPoints:points},epoch:'epoch',revision:2}));
 const saved=await (await lib.GET(req())).json();assert.equal(saved.eqs[1].name,'From phone');assert.equal(saved.measurements[1].name,'Stereo');assert.equal(saved.measurements[1].leftPoints.length,12);
+// After a lost reply, the page's own comparison recognizes what the site stored, and nothing else.
+const curves=await build({stdin:{contents:"export {parseCurve} from './curves';export {peakBoost} from './preference-finalize';",resolveDir:path.join(site,'lib')},bundle:true,format:'iife',globalName:'Curves',write:false,tsconfig:path.join(site,'tsconfig.json')});
+const screen=vm.createContext({document:{querySelector:()=>null},window:{addEventListener(){}},crypto,bundledWorker:'',clearTimeout,setTimeout});
+for(const code of [curves.outputFiles[0].text,readFileSync(new URL('library.js',import.meta.url),'utf8')])vm.runInContext(code,screen);
+const arrived=(library,data)=>{Object.assign(screen,{library_:library,save_:{data,list:data.action==='eq'?'eqs':'measurements',known:[]}});return vm.runInContext('arrived(library_,save_)',screen);};
+assert.equal(arrived(saved,write),true);assert.equal(arrived(saved,{...write,preamp:-9}),false);
+const both={action:'eq',name:'Paired',filters:[{type:'PK',hz:1000,gain:6.25,q:.7071}],preamp:-3,epoch:'epoch',
+ match:{channelMatchMode:'custom',channelMatchPreset:{channels:[{filters:[],preampDb:0},{filters:[{type:'HSC',hz:6000.5,gain:-1.05,q:.707}],preampDb:-1.25}]}}};
+const lifted=points.map(([hz,level])=>[hz,level+70.123456]),curve={action:'measurement',name:'Lifted',device:'Test',type:'oe',points:lifted,match:{leftPoints:lifted,rightPoints:points},epoch:'epoch'};
+const revisionNow=async()=>(await (await lib.GET(req())).json()).revision;
+for(const entry of [both,curve]){
+ await ok(send({...entry,revision:await revisionNow()}));
+ const pages=[];for(let offset=0;offset!==null;){const now=await revisionNow(),page=await (await lib.GET(pageReq(offset?`offset=${offset}&epoch=epoch&revision=${now}`:''))).json();pages.push(page);offset=page.next;}
+ const library={eqs:pages.flatMap(page=>page.eqs),measurements:pages.flatMap(page=>page.measurements)};
+ assert.equal(arrived(library,entry),true,entry.name+' is recognized');
+ if(entry===both){assert.ok(library.eqs.at(-1).preamp<both.preamp,'The site lowered the preamp');assert.equal(arrived(library,{...both,match:undefined}),false);assert.equal(arrived(library,{...both,filters:[{...both.filters[0],gain:6.2}]}),false);}
+ else assert.equal(arrived(library,{...curve,points:lifted.map(([hz,level],i)=>[hz,level+(i===3?1:0)])}),false);
+}
+// The refusals the apps show word for word: an outdated copy, and a 31st EQ.
+const replies=Object.fromEntries(JSON.parse(readFileSync(new URL('save-replies.json',import.meta.url),'utf8')).map(reply=>[reply.case,reply]));
+const refusedAs=async(response,name)=>{assert.equal(response.status,replies[name].status);assert.match(response.headers.get('Content-Type'),/^application\/json/);assert.deepEqual(await response.json(),JSON.parse(replies[name].body));};
+await refusedAs(await send(write),'older copy on the phone');
+db.prepare('UPDATE account_browser_sync SET payload=?,revision=50 WHERE subject_id=?').run(JSON.stringify({[libKey]:JSON.stringify(Array.from({length:30},(_,i)=>({...eq,id:'e'+i})))}),'A');
+await refusedAs(await send({...write,revision:50}),'30 saved EQs');
+db.prepare('UPDATE account_browser_sync SET payload=?,revision=51 WHERE subject_id=?').run(JSON.stringify(values),'A');
 db.exec('UPDATE account_device_status SET sync_enabled=0');assert.equal((await send(backup)).status,403);
+db.exec('UPDATE account_device_status SET sync_enabled=1');
+// YYEQ 5K 0.18.7 and later ask for PhoneEQ text. A known revision answers without a download.
+const asked=await (await lib.GET(pageReq('include=phone-eq'))).json();
+assert.equal(typeof asked.eqs[0].phoneEq.text,'string');assert.match(asked.eqs[0].phoneEq.text,/^Preamp: |\nPreamp: /);
+assert.equal(saved.eqs[0].phoneEq,undefined,'Older apps are not sent the addition');
+const unchanged=await (await lib.GET(pageReq(`include=phone-eq&known=${asked.epoch}.${asked.revision}`))).json();
+assert.deepEqual([unchanged.unchanged,unchanged.revision],[true,asked.revision]);
+// A PhoneEQ link reads saved EQs and nothing else.
+relink('78');
+assert.equal((await grants.POST(new Request(base+'/api/companion/grants',{method:'POST',headers:{Origin:base,'Content-Type':'application/json'},body:JSON.stringify({action:'approve',issued,challenge,access:'read-eqs-v1'})}))).status,200);
+const phone=await (await lib.GET(req())).json();
+assert.equal(phone.app,'phone-eq');assert.equal(phone.measurements,undefined);assert.equal(typeof phone.eqs[0].text,'string');
+assert.equal((await lib.GET(pageReq('history=0'))).status,403);assert.equal((await send(backup)).status,403);
+// Refusals are JSON. The apps treat any other error page as an outage and keep the saved copy.
+const refusal=await lib.GET(req('9a'.repeat(32)));assert.equal(refusal.status,403);assert.match(refusal.headers.get('Content-Type'),/^application\/json/);
 console.log('PASS durable consent, legacy scope, paired versions, browser-only deletion, account isolation, legacy and segmented appends, stale revision and permissions.');
+console.log('PASS PhoneEQ text, unchanged replies, read-only PhoneEQ links and JSON refusals.');

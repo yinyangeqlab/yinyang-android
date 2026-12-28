@@ -85,10 +85,10 @@ const computerFormats=['equalizerapo','peace','easy-effects-json','easyeffects',
 const computerFormatHelp={
  equalizerapo:'Load this TXT in the Equalizer APO Configuration Editor as an Include.',
  peace:'Load this TXT as a separate Include in Equalizer APO alongside Peace. Direct import in Peace is pending verification.',
- 'easy-effects-json':'In Easy Effects, open Output → Presets → Import and select the JSON.',
+ 'easy-effects-json':'In Easy Effects, open Output, then Presets, then Import, and select the JSON.',
  easyeffects:'In the Easy Effects Equalizer, use Import APO for this shared stereo EQ.',
- soundsource:'In SoundSource, open Headphone EQ → Add Other Profile. This format supports Main EQ only. Mac import verification is pending.',
- apomac:'In APOMac, choose File → Import. Mac import verification is pending.',
+ soundsource:'In SoundSource, open Headphone EQ, then Add Other Profile. This format supports Main EQ only. Mac import verification is pending.',
+ apomac:'In APOMac, choose File, then Import. Mac import verification is pending.',
 };
 const formatSupports=(device,mode)=>!computerFormats.includes(device) || PlatformExports.supportsContents(device,mode);
 // Website file names append up to 31 characters ("-channel-match-easyeffects.json") within Android's 90-character limit.
@@ -97,11 +97,11 @@ function computerBasename(name){
  const cut=name.slice(0,58).replace(/[\uD800-\uDBFF]$/,''),space=cut.lastIndexOf(' ');
  return (space>30?cut.slice(0,space):cut).replace(/[\s·-]+$/u,'')+'…';
 }
-function computerExport(mode,device,option,ears,basename){
+function computerExport(mode,device,option,ears,basename,version=1){
  // Main EQ keeps the website fit's full precision. Channel Match uses the generated left/right banks.
  const fit=mode==='match'?undefined:{
    engine:option.method==='joint'?'joint':/^peqdb/.test(option.method) && !option.fallback?'peqdb':'legacy',
-   engineVersion:'yyeq-companion-fitter-v1',bands:option.bands,method:option.method,priority:'close',
+   engineVersion:'yyeq-companion-fitter-v'+version,bands:option.bands,method:option.method,priority:'close',
    filters:option.filters,preamp:option.preamp,peakBoost:0,rms:option.rms,
  };
  const match=mode==='main'?undefined:{channels:ears.map(ear=>({preampDb:ear.preamp,filters:ear.filters}))};
@@ -489,7 +489,7 @@ function chart(parent,series){
  }
  const legend=el('div',null,parent);legend.className='plot-key';
  series.forEach((s,j)=>{
-   ctx.strokeStyle=j?'#e0a24a':document.body.style.colorScheme==='light'?'#167174':'#63c4bd';ctx.lineWidth=3;ctx.setLineDash(j?[9,5]:[]);ctx.beginPath();
+   ctx.strokeStyle=j?ink:styles.getPropertyValue('--accent').trim()||ink;ctx.lineWidth=3;ctx.setLineDash(j?[9,5]:[]);ctx.beginPath();
    curves[j].forEach((v,i)=>{if(!i)ctx.moveTo(x(i),y(v));else ctx.lineTo(x(i),y(v));});ctx.stroke();
    const key=el('span',s.name,legend);key.className=j?'target-key':'measurement-key';
  });
@@ -590,21 +590,19 @@ function fitForm(){
  if(!matches.some(([id])=>id===selectedMatch))selectedMatch=matches[0]?.[0]||'';
  if(matches.length>1)choice(run,'Channel Match source',matches.map(([id,label])=>[id,label]),selectedMatch,id=>{selectedMatch=id;invalidate();});
  const match=matches.find(([id])=>id===selectedMatch)?.[2];
- const fitTarget=host==='phone-eq' && confirmed.type==='ie'?phoneIemPlaybackTarget(confirmed.points,t.points):t.points;
- const trebleLimited=fitTarget!==t.points;
- if(trebleLimited)el('small','This preset limits large boosts above 10 kHz to preserve playback level.',run);
- const generate=btn('Generate EQ',()=>startFit(confirmed,t,match,run,generate,fitTarget),run);
+ const generate=btn('Generate EQ',()=>startFit(confirmed,t,match,run,generate),run);
  generate.className='fit-primary';
  el('small',match?'Generates Main PEQ and left/right Channel Match together.':'Generates Main PEQ. Add a left/right measurement to include Channel Match.',run);
 }
 
-function startFit(m,t,match,run,button,fitTarget){
+function startFit(m,t,match,run,button){
  if(!m || !t)return;
- const request={raw:m.points,target:fitTarget,match,plus:model||standalone,type:m.type,allBand:true};
+ const request={raw:m.points,target:t.points,match,plus:model||standalone,type:m.type,allBand:true};
  const canLoad=standalone?null:(main,ears)=>Phone.fits(peq(main),channelPeq(ears));
- runFit(request,canLoad,run,button,(result,allowed,choices)=>{
+ runFit(request,canLoad,run,button,({target:limited,...result},allowed,choices)=>{
+   // The fitter sends back the target it scored when it had to limit the treble.
    comparison={version:2,time:Date.now(),name:m.name,fitDetails:{...m.fitDetails},target:t.name,headphoneType:m.type,
-     mainOnly:!match,result,allowed,choices,raw:m.points,targetPoints:fitTarget,trebleLimited:fitTarget!==t.points};
+     mainOnly:!match,result,allowed,choices,raw:m.points,targetPoints:limited??t.points,trebleLimited:!!limited};
    if(m.leftPoints?.length && m.rightPoints?.length)comparison.stereo={
      left:m.leftPoints,right:m.rightPoints,leftLevel:m.leftLevelDb,rightLevel:m.rightLevelDb
    };
@@ -624,7 +622,6 @@ function runFit(request,canLoad,run,button,complete){
  function failed(reason){finish();status(reason);}
  btn('Cancel',finish,progress);
  progress.scrollIntoView({block:'nearest'});
- let result,allowed=[];
  try{
    // The WebView loads the module asynchronously. Keep its URL until stopJob.
    jobUrl=URL.createObjectURL(new Blob([workerSource],{type:'text/javascript'}));
@@ -640,16 +637,14 @@ function runFit(request,canLoad,run,button,complete){
      if(data.progress){message.textContent='Generating · '+data.progress;return;}
      if(data.error){failed(data.error);return;}
      if(data.result){
-       result=data.result;message.textContent=canLoad?'Checking device capacity…':'Ranking fits…';
+       const result=data.result,allowed=[];
        result.ranked.forEach((c,i)=>{
          if(!canLoad || canLoad(result.user[c.ui],result.matches[c.mi].channels))allowed.push(i);
        });
-       worker.postMessage({allowed});return;
+       finish();
+       try{complete(result,allowed,recommendFits(result,allowed));}
+       catch(error){status(error.message || 'Could not prepare this preset. Try another fit.');}
      }
-     if(!data.choices || !result)return;
-     finish();
-     try{complete(result,allowed,data.choices);}
-     catch(error){status(error.message || 'Could not prepare this preset. Try another fit.');}
    };
    worker.postMessage(request);
  }catch(err){failed('Could not start the fitter. Try again.');}
@@ -665,12 +660,14 @@ function renderComparison(saved,parent){
    leftLevelDb:saved.stereo.leftLevel,rightLevelDb:saved.stereo.rightLevel
  });
  const {result,allowed}=saved,valid=allowed.map(i=>({i,c:result.ranked[i]}));
- const phoneTarget=host==='companion' && saved.headphoneType!=='oe' && !saved.trebleLimited
+ // Version 2 fits already limit extreme treble boosts. Older saved comparisons are fitted again for PhoneEQ.
+ const phoneTarget=host==='companion' && result.version!==2 && saved.headphoneType!=='oe' && !saved.trebleLimited
    ? phoneIemPlaybackTarget(saved.raw,saved.targetPoints) : saved.targetPoints;
  const {options}=result;
  const ordered=(a,b)=>a.c.rms-b.c.rms||a.c.peak-b.c.peak||a.c.count-b.c.count;
  valid.sort(ordered);
- const [best,close]=saved.choices;
+ // Measured again here, because comparisons saved by older versions left out boost outside 20 Hz to 20 kHz.
+ const [best,close]=recommendFits(result,allowed);
  const hasMatch=match=>!saved.mainOnly && match?.channels.some(ear=>ear.filters.length || ear.preamp);
  const matchText=match=>hasMatch(match)?channelPeq(match.channels):'';
  const saveFiles=(name,files)=>Phone.saveFitFiles(JSON.stringify({name,files}));
@@ -706,7 +703,7 @@ function renderComparison(saved,parent){
  if(confirmed)btn('Back to measurement and target',()=>{restoreOpened=false;draw();},parent).className='clear-file';
  const heading=el('header',null,parent);heading.className='comparison-head';
  el('h2','Your fit comparison',heading);
- el('p',saved.name+' → '+saved.target,heading);
+ el('p',saved.name+' to '+saved.target,heading);
  const targetLabel=saved.trebleLimited?'Playback target':'Target';
  if(saved.trebleLimited)el('p','Large boosts above 10 kHz were limited. Fit scores use the playback target.',heading);
  chart(heading,[{name:'Measurement',points:saved.raw},{name:targetLabel,points:saved.targetPoints}]);
@@ -751,7 +748,7 @@ function renderComparison(saved,parent){
    const linkedDevice=model?'5k-plus':'5k';
    const variants=ears?[['both','Paired EQ'],['main','Main EQ'],['match','Channel Match']]:[['main','Main EQ']];
    const destinations=[
-     ['Phone and Qudelix',[['phone','YinYang Phone EQ'],['5k','Qudelix 5K'],['5k-plus','Qudelix 5K Plus']]],
+     ['Phone and Qudelix',[['phone','YYEQ PhoneEQ'],['5k','Qudelix 5K'],['5k-plus','Qudelix 5K Plus']]],
      ['Computer EQ apps',computerFormats.map(id=>[id,PlatformExports.EXPORT_DESTINATIONS[id]])],
      ['Text file',[['txt','EQ TXT']]],
    ];
@@ -764,7 +761,7 @@ function renderComparison(saved,parent){
    const note=el('small','',exports);note.setAttribute('role','status');
    const help=el('small','',exports);
    let plan,files,phonePreset,phoneFit;
-   const reviewLabel=host==='phone-eq'?'Review and save in Phone EQ':Phone.hasPhoneEq()?'Review in Phone EQ':'Get Phone EQ';
+   const reviewLabel=host==='phone-eq'?'Review and save in PhoneEQ':Phone.hasPhoneEq()?'Review in PhoneEQ':'Get PhoneEQ';
    const open=btn(reviewLabel,()=>{
      if(phonePreset)Phone.openPhoneEq(phonePreset.name,phonePreset.text);
      else preparePhoneFit(type.value);
@@ -796,7 +793,7 @@ function renderComparison(saved,parent){
      rms.label.textContent=mode==='match'?'Fit RMS':stereoRms===undefined?'Main EQ RMS':'Stereo RMS';
      rms.value.textContent=prepare || mode==='match'?'—':fixed(stereoRms??fitted?.option.rms??opt.rms,3)+' dB';
      renderFitDetails(fitted);
-     open.textContent=prepare?'Prepare fit for Phone EQ':reviewLabel;
+     open.textContent=prepare?'Prepare fit for PhoneEQ':reviewLabel;
      open.hidden=!phone;
      review.hidden=standalone || device!==linkedDevice;
      plan=null;files=[];phonePreset=null;
@@ -820,7 +817,7 @@ function renderComparison(saved,parent){
      const request=phoneIemRefitRequest(saved.raw,phoneTarget,mode==='both'?ears:null);
      runFit(request,null,exports,open,(prepared,_,choices)=>{
        const candidate=prepared.ranked[choices[0]];
-       if(!candidate)throw Error('No compatible Phone EQ fit was generated.');
+       if(!candidate)throw Error('No compatible PhoneEQ fit was generated.');
        const fitted=prepared.user[candidate.ui];
        phoneFit={mode,main:fitted,option:prepared.options[fitted.index],stereoRms:candidate.rms};
        update();
@@ -829,7 +826,7 @@ function renderComparison(saved,parent){
      });
    }
    function showComputerExport(mode,device){
-     const built=computerExport(mode,device,opt,ears,computerBasename(filename));
+     const built=computerExport(mode,device,opt,ears,computerBasename(filename),result.version);
      files=built.files;
      preamp.textContent=built.mainPreampDb===undefined?'—':sign(built.mainPreampDb);
      showGain(built.gainAt1kHz);
@@ -843,7 +840,7 @@ function renderComparison(saved,parent){
      const option=fitted?.option??opt;
      const mainBank=mode==='match'?null:mainFit, matchBanks=mode==='main'?null:ears;
      if(prepare){
-       note.textContent='Limit extreme treble boosts to preserve playback level in Phone EQ.';
+       note.textContent='Limit extreme treble boosts to preserve playback level in PhoneEQ.';
        preamp.textContent=gain.textContent=headroom.textContent='—';
        return;
      }
@@ -866,7 +863,7 @@ function renderComparison(saved,parent){
      headroom.textContent=fixed(plan.headroom,2)+' dB';
      note.textContent=plan.outputGain?'Post-filter gain '+sign(plan.outputGain)+' · 48 kHz':
        phone?'48 kHz':device==='txt'?'44.1, 48, 88.2 and 96 kHz':'44.1, 48, 88.2 and 96 kHz · device rounding included';
-     if(fitted)note.textContent=option.label+' · Treble boosts limited for Phone EQ. '+note.textContent;
+     if(fitted)note.textContent=option.label+' · Treble boosts limited for PhoneEQ. '+note.textContent;
      if (!review.hidden && mode!=='both' && !(device==='5k-plus' && mode==='main')) {
        note.textContent+=' · Reviewing one bank keeps the other bank in the device editor.';
      }
@@ -891,7 +888,7 @@ function renderComparison(saved,parent){
        {name:fitted?'Playback target':targetLabel,points:fitted?phoneTarget:saved.targetPoints}]);
      rows.replaceChildren();
      for(const [i,f] of activeFilters.entries()){
-       const tr=el('tr',null,rows);for(const v of [i+1,names[f.type||'PK']||f.type,f.hz,f.gain,f.q])el('td',v,tr);
+       const tr=el('tr',null,rows);for(const v of [i+1,names[f.type||'PK']||f.type,short(f.hz),short(f.gain),short(f.q)])el('td',v,tr);
      }
    }
    update();
@@ -925,13 +922,14 @@ function renderComparison(saved,parent){
  else el('p',standalone?'Review and copy the calculated Main EQ options below.':'No complete fit can be loaded on this model.',rec);
  if(!standalone){
    const pair=compareFits();
-   const compare=btn('Compare best fits in Blind A/B',()=>Phone.compareGeneratedFits(JSON.stringify(pair)),rec);
+   const compare=btn('Compare best fits in Blind Comparison',()=>Phone.compareGeneratedFits(JSON.stringify(pair)),rec);
    compare.disabled=!pair;
-   if(!pair)el('small','Blind A/B needs two distinct fits.',rec);
-   else if(!model && !saved.mainOnly)el('small','Blind A/B on the original 5K compares Main PEQ with the current Channel Match fixed.',rec);
+   if(!pair)el('small','Blind Comparison needs two distinct fits.',rec);
+   else if(!model && !saved.mainOnly)el('small','Blind Comparison on the original 5K compares Main PEQ with the current Channel Match fixed.',rec);
  }
  const all=el('details',null,parent);all.className='all-options';el('summary','All generated options ('+options.length+')',all);
- const picker=choice(all,'Fitter and band limit',options.map((o,i)=>[String(i),o.label+(o.labels.includes('Lower boost')?' · Lower boost':'')]),'0',()=>inspect());
+ const lowerBoost=close>=0 && close!==best?result.user[result.ranked[close].ui].index:-1;
+ const picker=choice(all,'Fitter and band limit',options.map((o,i)=>[String(i),o.label+(i===lowerBoost?' · Lower boost':'')]),'0',()=>inspect());
  const variants=el('div',null,all);
  function inspect(){
    variants.replaceChildren();const i=Number(picker.value),compatible=valid.filter(({c})=>result.user[c.ui].index===i);
@@ -946,7 +944,7 @@ function renderComparison(saved,parent){
  all.ontoggle=()=>{if(all.open && !variants.children.length)inspect();};
  if(best>=0){const note=pane(parent,'Choosing between the two'),b=result.ranked[best],h=result.ranked[close];
   el('p','Fit error compares the shape with the overall level aligned, as in website Personal EQ Tuning. The export sets the final level. Correcting a narrow peak or dip can take more boost.',note);
-  el('p','Lower boost, close fit keeps the error within '+fixed(result.windowDb)+' dB RMS of the best and minimizes the highest combined Main EQ and Channel Match boost on either ear. Lower boost usually needs less preamp reduction.',note);
+  el('p','Lower boost, close fit keeps the error within '+fixed(result.windowDb)+' dB RMS of the best and minimizes the highest combined Main EQ and Channel Match boost on either ear, at every frequency. Lower boost usually needs less preamp reduction.',note);
   el('p',best===close?'One preset meets both goals for these curves.':'The lower-boost choice saves '+fixed(b.peak-h.peak)+' dB of peak boost for '+fixed(h.rms-b.rms,3)+' dB more error. Try both on the same passage at matched volume and choose the one you prefer.',note);
  }
 }

@@ -124,7 +124,7 @@ final class EqGraphInputs {
                 second=null;
             }
             deliver(()->setMeasurement(first,second,chosen[1]));
-        }catch(IOException | JSONException | IllegalArgumentException bad){
+        }catch(IOException | JSONException | RuntimeException bad){
             deliver(()->note("Could not open that saved measurement."));
         }
     }

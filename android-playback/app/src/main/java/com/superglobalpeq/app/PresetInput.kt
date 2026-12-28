@@ -20,7 +20,7 @@ internal object PresetInput {
     fun exportFilename(name: String): String {
         val title = title(name).replace(Regex("""[\\/:*?"<>|]"""), "-")
         val stem = if (title.endsWith(".txt", ignoreCase = true)) title.dropLast(4) else title
-        return stem.trim('.', ' ').ifBlank { "Phone EQ preset" } + ".txt"
+        return stem.trim('.', ' ').ifBlank { "PhoneEQ preset" } + ".txt"
     }
 
     fun parse(text: CharSequence, name: String): EqualizerApoParser.ParseResult {

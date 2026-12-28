@@ -21,7 +21,7 @@
         </activity>
         <!-- The generator's WebView runs in its own process so a renderer crash cannot stop PlaybackService. -->
         <activity android:name=".AutoEqActivity" android:exported="false" android:process=":generator"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
             android:windowSoftInputMode="adjustResize" android:enableOnBackInvokedCallback="true"/>
         <service android:name=".PlaybackService" android:exported="false"
             android:foregroundServiceType="mediaPlayback"/>

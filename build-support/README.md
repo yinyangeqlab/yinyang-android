@@ -1,6 +1,6 @@
 # Rebuild the Android release
 
-This release updates YYEQ 5K to 0.18.7 (build 92) and YYEQ PhoneEQ to 0.4.7 (build 25). The catalog retains the published YYEQ App Manager 1.6.11 (build 33) APK. Use Android SDK Platform 36, Build Tools 36.0.0, JDK 21, Python 3, Node 26.12.0, npm 12.2.1 and esbuild 0.28.2.
+This release updates YYEQ 5K to 0.19.0 (build 93), YYEQ PhoneEQ to 0.5.0 (build 26) and YYEQ App Manager to 1.7.0 (build 34). Use Android SDK Platform 36, Build Tools 36.0.0, JDK 21, Python 3, Node 26.12.0, npm 12.2.1 and esbuild 0.28.2.
 
 From this repository's root, stage the pinned offline EQ engine and install esbuild.
 
@@ -11,7 +11,7 @@ python3 build-support/prepare-engine.py
 
 Two runtime files come from the website. The applicable licenses and corresponding source come from the preceding official Companion APK. The setup verifies each file against [the hashes](engine-sha256.json) before installing it.
 
-The fitter source pinned in [LIVE_RELEASE.json](../LIVE_RELEASE.json) builds the offline copy. The website packages the same worker during each deploy. The format 1 manifest advertises All-Band Fit support and carries the worker size and SHA-256. Keep the format 1 request and response compatible with installed apps. An incompatible change requires a new format and app update.
+The fitter source pinned in [LIVE_RELEASE.json](../LIVE_RELEASE.json) builds the offline copy. Its fitting code matches website update288. `companion-fitter.js` and its build script add format 2, which includes the website's current All-Band Fit and headroom mode. The apps ask the website for a format 2 update and use the bundled fitter when there is none. The website still serves format 1 for earlier app versions, so keep its request and response compatible with them. An incompatible change requires a new format and app update.
 
 Use a separate test signing key for local verification builds. The public builder creates one if signing material is absent. Local signatures differ from the Lab release signature, so the resulting apps cannot replace an installed Lab-signed app. The build script keeps signing files outside Git.
 
@@ -23,7 +23,7 @@ The APKs and their catalog are written under `apk-manager/build/public/android-l
 
 Run `node android/sync/test-fitter.mjs path/to/YinYang-Companion.apk` to compare the APK worker with the pinned website source. Set `YINYANG_FITTER_SITE` to a website checkout's `site` directory to verify its worker against the APK as well.
 
-Build Phone EQ with [Gradle 9.1.0](https://gradle.org/releases/) and its declared Android Gradle Plugin and Shizuku dependencies.
+`apk-manager/test/screens.py` draws App Manager's screens on an emulator, checks their layout and runs the main flows. App Manager uses the same Shizuku library files as Phone EQ, checked by SHA-256, so build Phone EQ once before App Manager. Build Phone EQ with [Gradle 9.1.0](https://gradle.org/releases/) and its declared Android Gradle Plugin and Shizuku dependencies.
 
 ```sh
 gradle -p android-playback :app:testDebugUnitTest :app:assembleRelease

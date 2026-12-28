@@ -150,7 +150,7 @@ public final class PlusTest {
     public static void main(String[] args) throws IOException {
         presets();
         usb();
-        ApplyTest.run();
+        ApplyTest.run(); SyncTest.run(); DraftTest.run();
         ChannelSwapTest.run();
         BlindPlusTest.run();
         BlindLevelTest.run();

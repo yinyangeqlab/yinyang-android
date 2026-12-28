@@ -15,28 +15,53 @@ import java.util.function.IntConsumer;
 
 final class LabStyle {
     static int BG, PANEL, LINE, INK, MUTED, BLUE, CORAL, ACTIVE;
+    /** The main action and the selected segment: a light pill on dark, a dark pill on light. */
+    static int PILL, PILL_INK;
+    static int CONTROL, GRID, HINT;
+    static boolean MONO;
     private static final int[][] PALETTES = {
         {0xff101827,0xff182f35,0xff536e7a,0xffeff5fa,0xffb6c8d4,0xff9fdfc5,0xffffb292,0xff243d50},
         {0xff000000,0xff0c0c0c,0xff474747,0xfffafafa,0xffbdbdbd,0xffa9d6ff,0xffffb59d,0xff192c3c},
         {0xfff8fafc,0xffffffff,0xffa2aaba,0xff172139,0xff4b586e,0xff254fa3,0xff973b32,0xffdfebff},
         {0xff151b15,0xff23342b,0xff687657,0xfff8f3df,0xffc2cfad,0xffefd189,0xfff6b298,0xff374b37},
         // Website shell, selected surface, typography and brand accents.
-        {0xff000000,0xff102329,0xff405859,0xffedf3f7,0xff97aabd,0xff58d8c9,0xfff4795a,0xff183438}
+        {0xff000000,0xff102329,0xff405859,0xffedf3f7,0xff97aabd,0xff58d8c9,0xfff4795a,0xff183438},
+        // System follows the phone and resolves to Dark or Light before this table is read.
+        null,
+        {0xff090b10,0xff17181d,0xff24262a,0xfff1f3f7,0xffa8afbd,0xff8db4f0,0xffff8a8a,0xff1f2125},
+        {0xfff3f5f8,0xfffafbfc,0xffd8dadf,0xff131722,0xff4a5262,0xff145f9d,0xffb42318,0xffffffff},
+        {0xff000000,0xff000000,0xff8c8c8c,0xffffffff,0xffe0e0e0,0xffffffff,0xffffffff,0xff262626},
+        {0xffffffff,0xffffffff,0xff6b6b6b,0xff000000,0xff262626,0xff000000,0xff000000,0xffd9d9d9}
+    };
+    /** Site themes only: control line, graph grid, hint text, main fill, and words on the main fill. */
+    private static final int[][] SITE = {
+        {0xff3a3c40,0xff1f232c,0xff8f97a6,0xffd9dee8,0xff12161e},
+        {0xffbcc0c6,0xffd5dae2,0xff667085,0xff3e4859,0xffffffff},
+        {0xffffffff,0xff4d4d4d,0xffbdbdbd,0xffffffff,0xff000000},
+        {0xff000000,0xffb3b3b3,0xff4a4a4a,0xff000000,0xffffffff}
     };
     static { palette(0); }
     static void palette(int id) {
         int[] p=PALETTES[id];
         BG=p[0]; PANEL=p[1]; LINE=p[2]; INK=p[3]; MUTED=p[4]; BLUE=p[5]; CORAL=p[6]; ACTIVE=p[7];
+        MONO=id==AppearanceActivity.MONO_BLACK || id==AppearanceActivity.MONO_WHITE;
+        boolean site=id>=AppearanceActivity.DARK;
+        int[] t=site?SITE[id-AppearanceActivity.DARK]:null;
+        CONTROL=site?t[0]:CompanionActions.mix(LINE,MUTED,.44f);
+        GRID=site?t[1]:LINE;
+        HINT=site?t[2]:MUTED;
+        PILL=site?t[3]:BLUE;
+        PILL_INK=site?t[4]:CompanionActions.readable(BLUE);
     }
     static void toggle(Switch s) {
         Context c=s.getContext();
         StateListDrawable track=new StateListDrawable(), thumb=new StateListDrawable();
         for(boolean on:new boolean[]{true,false}) {
             int[] state=on ? new int[]{android.R.attr.state_checked} : new int[]{};
-            GradientDrawable rail=box(c,on?BLUE:PANEL,on?BLUE:MUTED,16);
+            GradientDrawable rail=box(c,on?PILL:PANEL,on?PILL:MUTED,16);
             rail.setSize(dp(c,52),dp(c,26));
-            GradientDrawable knob=box(c,on?0xff182637:MUTED,on?0xfffafcff:PANEL,14);
-            knob.setStroke(dp(c,2),on?0xfffafcff:PANEL);
+            GradientDrawable knob=box(c,on?PILL_INK:MUTED,on?PILL:PANEL,14);
+            knob.setStroke(dp(c,4),on?PILL:PANEL);
             knob.setSize(dp(c,24),dp(c,24));
             track.addState(state,rail); thumb.addState(state,knob);
         }
@@ -74,12 +99,12 @@ final class LabStyle {
         states.addState(new int[]{-android.R.attr.state_enabled},box(c,edge==0?BG:PANEL,edge==0?0:LINE,radius));
         states.addState(new int[] {android.R.attr.state_focused}, box(c, ACTIVE, BLUE, radius));
         states.addState(new int[] {}, box(c, fill, edge, radius));
-        return new RippleDrawable(ColorStateList.valueOf(0x449ab5ff), states, null);
+        return new RippleDrawable(ColorStateList.valueOf((INK & 0xffffff)|0x30000000), states, null);
     }
     static void toggleLabel(Switch s,String label,boolean checked) {
         String value=label+"    "+(checked?"On":"Off");
         android.text.SpannableString caption=new android.text.SpannableString(value);
-        caption.setSpan(new android.text.style.ForegroundColorSpan(checked?BLUE:MUTED),label.length(),value.length(),0);
+        caption.setSpan(new android.text.style.ForegroundColorSpan(checked?INK:MUTED),label.length(),value.length(),0);
         caption.setSpan(new android.text.style.RelativeSizeSpan(.86f),label.length(),value.length(),0);
         s.setText(caption);s.setContentDescription(label);
     }
@@ -90,10 +115,10 @@ final class LabStyle {
         b.setMinWidth(0);
         b.setBackgroundTintList(null);
         b.setBackground(CompanionActions.controlSurface(b.getContext(),
-                primary ? ACTIVE : CompanionActions.mix(PANEL, INK, .06f),
-                primary ? BLUE : CompanionActions.controlEdge(), primary ? BLUE : INK));
+                primary ? PILL : PANEL,
+                primary ? PILL : CompanionActions.controlEdge(), primary ? PILL_INK : INK));
         b.setTextColor(new ColorStateList(new int[][] {{-android.R.attr.state_enabled}, {}},
-                new int[] {MUTED, primary ? BLUE : INK}));
+                new int[] {MUTED, primary ? PILL_INK : INK}));
         b.setPadding(
                 dp(b.getContext(), 10), dp(b.getContext(), 6), dp(b.getContext(), 10), dp(b.getContext(), 6));
         b.setTextSize(15);
@@ -101,27 +126,12 @@ final class LabStyle {
     static void quiet(Button b) {
         button(b, false);
         b.setTextSize(14);
-        b.setBackground(CompanionActions.controlSurface(b.getContext(), BG, 0, BLUE));
-        b.setTextColor(new ColorStateList(new int[][] {{-android.R.attr.state_enabled}, {}},
-                new int[] {MUTED, BLUE}));
+        b.setBackground(CompanionActions.controlSurface(b.getContext(), BG, LINE, INK));
     }
-    static Button iconButton(Context c, String label, int symbol, boolean enabled, Runnable action) {
-        Button b = new Button(c){
-            @Override protected void onSizeChanged(int width,int height,int oldWidth,int oldHeight){
-                super.onSizeChanged(width,height,oldWidth,oldHeight);
-                int group=dp(c,28)+Math.round(getPaint().measureText(label));
-                int pad=Math.max(dp(c,4),(width-group)/2);
-                setPaddingRelative(pad,0,pad,0);
-            }
-        };
+    /** A single symbol inside a row, where an outline around every one would crowd the numbers. */
+    static void bare(Button b) {
         quiet(b);
-        b.setText(label);
-        b.setCompoundDrawablesRelative(iconDrawable(c,symbol,enabled?BLUE:MUTED,20),null,null,null);
-        b.setGravity(Gravity.CENTER); b.setPaddingRelative(dp(c,12),0,dp(c,12),0);
-        b.setCompoundDrawablePadding(dp(c,8));
-        b.setEnabled(enabled);
-        b.setOnClickListener(v -> action.run());
-        return b;
+        b.setBackground(CompanionActions.controlSurface(b.getContext(), BG, 0, INK));
     }
     static Drawable iconDrawable(Context c,int symbol,int tint,int sizeDp){
         int size=dp(c,sizeDp);
@@ -135,21 +145,29 @@ final class LabStyle {
     }
     static void tab(Button b, boolean on) {
         quiet(b);
-        b.setTextColor(new ColorStateList(new int[][] {{-android.R.attr.state_enabled},{}},new int[]{MUTED,on?BLUE:INK}));
-        b.setBackground(CompanionActions.controlSurface(b.getContext(), on ? ACTIVE : BG,
-                on ? CompanionActions.mix(ACTIVE, BLUE, .60f) : 0, on ? BLUE : INK));
+        b.setTextColor(on ? PILL_INK : INK);
+        if (!on) b.setTextColor(new ColorStateList(new int[][] {{-android.R.attr.state_enabled},{}},new int[]{MUTED,INK}));
+        // A selected choice is often disabled because it is already chosen. It must not look unavailable.
+        b.setBackground(on ? CompanionActions.selectedSurface(b.getContext())
+                : CompanionActions.controlSurface(b.getContext(), Color.TRANSPARENT, 0, INK));
+    }
+    /** One row that holds a page's sections. */
+    static LinearLayout segments(Context c) {
+        LinearLayout row = new LinearLayout(c);
+        row.setBackground(box(c, PANEL, LINE, 26));
+        row.setBaselineAligned(false);
+        row.setPadding(dp(c, 2), dp(c, 2), dp(c, 2), dp(c, 2));
+        return row;
     }
     static void markTab(Button b, boolean selected) {
         tab(b, selected);
         b.setSelected(selected);
-        b.setMinHeight(dp(b.getContext(), 36));
-        b.setMinimumHeight(dp(b.getContext(), 36));
+        b.setMinHeight(dp(b.getContext(), 48));
+        b.setMinimumHeight(dp(b.getContext(), 48));
     }
 
     static LinearLayout switcher(Context context, Button left, Button right, int selected) {
-        LinearLayout row = new LinearLayout(context);
-        row.setBackground(box(context, PANEL, LINE, 9));
-        row.setPadding(dp(context, 2), dp(context, 2), dp(context, 2), dp(context, 2));
+        LinearLayout row = segments(context);
         for (Button button : new Button[]{left, right}) {
             markTab(button, selected >= 0 && selected <= 1 && button == (selected == 0 ? left : right));
             LinearLayout.LayoutParams part = new LinearLayout.LayoutParams(0, -2, 1);
@@ -157,6 +175,35 @@ final class LabStyle {
             row.addView(button, part);
         }
         return row;
+    }
+
+    /** Dash lengths for the second curve, so two curves never differ by color alone. */
+    static final float[] DASH = {7, 4};
+    /** A legend entry drawn with the same line as its curve. */
+    static TextView curveKey(Context c, String name, int color, boolean dashed) {
+        TextView key = text(c, name, 13, INK, true);
+        Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
+        line.setColor(color);
+        line.setStyle(Paint.Style.STROKE);
+        line.setStrokeWidth(dp(c, 3));
+        if (dashed) line.setPathEffect(dash(c));
+        Drawable sample = new Drawable() {
+            @Override public void draw(Canvas canvas) {
+                Rect box = getBounds();
+                canvas.drawLine(box.left, box.exactCenterY(), box.right, box.exactCenterY(), line);
+            }
+            @Override public void setAlpha(int alpha) { line.setAlpha(alpha); }
+            @Override public void setColorFilter(ColorFilter filter) { line.setColorFilter(filter); }
+            @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+        };
+        sample.setBounds(0, 0, dp(c, 25), dp(c, 12));
+        key.setCompoundDrawablesRelative(sample, null, null, null);
+        key.setCompoundDrawablePadding(dp(c, 7));
+        key.setGravity(Gravity.CENTER_VERTICAL);
+        return key;
+    }
+    static DashPathEffect dash(Context c) {
+        return new DashPathEffect(new float[]{dp(c, DASH[0]), dp(c, DASH[1])}, 0);
     }
 
     static void divider(Context c, LinearLayout parent) {
@@ -168,13 +215,13 @@ final class LabStyle {
         header(a, parent, showDebug == null ? null : () -> ((AppearanceActivity)a).chooseTheme(), showDebug);
     }
     static void header(Activity a, LinearLayout parent, Runnable themeAction, Runnable showDebug) {
-        header(a,parent,themeAction,showDebug,"YinYangEQ Qudelix 5K Companion",false);
+        header(a,parent,themeAction,showDebug,"YYEQ 5K",false);
     }
     static void modelHeader(Activity a,LinearLayout parent,boolean plus,Runnable theme,Runnable debug){
-        header(a,parent,theme,debug,plus?"Yin Yang EQ · 5K Plus":"Yin Yang EQ · 5K",false);
+        header(a,parent,theme,debug,plus?"YYEQ 5K · Plus":"YYEQ 5K",false);
     }
     static void standaloneHeader(AppearanceActivity a,LinearLayout parent){
-        header(a,parent,a::chooseTheme,null,"Yin Yang EQ",true);
+        header(a,parent,a::chooseTheme,null,"YYEQ 5K",true);
     }
     private static String buildLabel;
     static String buildVersion(Activity a){
@@ -194,7 +241,6 @@ final class LabStyle {
         parent.addView(version,-1,-2);
     }
     private static void header(Activity a,LinearLayout parent,Runnable themeAction,Runnable showDebug,String title,boolean standalone){
-        addBuildLabel(a,parent,12);
         LinearLayout h = new LinearLayout(a);
         h.setGravity(Gravity.CENTER_VERTICAL);
         h.setPadding(dp(a, 18), dp(a, 4), dp(a, 12), dp(a, 4));
@@ -204,36 +250,46 @@ final class LabStyle {
         h.setMinimumHeight(dp(a,scenicHeader ? 88 : 54));parent.addView(h,-1,-2);
         ImageView mark = new ImageView(a);
         mark.setImageResource(R.drawable.brand_header);
-        h.addView(mark, dp(a, 52), dp(a, 34));
-        TextView brand = text(a, title, 19, INK, true);
+        h.addView(mark, dp(a, 40), dp(a, 28));
+        TextView brand = text(a, title, 17, INK, true);
         brand.setPadding(dp(a, 10), 0, 0, 0);
+        brand.setTag(TITLE);
         h.addView(brand, new LinearLayout.LayoutParams(0, -2, 1));
         if (themeAction != null) {
             Button appearance = new Button(a);
             quiet(appearance);
-            appearance.setText("Theme");
-            appearance.setOnClickListener(v -> themeAction.run());
+            appearance.setText("Settings");
+            appearance.setOnClickListener(v -> {
+                PopupMenu menu = new PopupMenu(a, v);
+                menu.getMenu().add("Theme").setOnMenuItemClickListener(i -> { themeAction.run(); return true; });
+                if (showDebug != null)
+                    menu.getMenu().add("Debug & Bug Report").setOnMenuItemClickListener(i -> { showDebug.run(); return true; });
+                menu.getMenu().add(buildVersion(a)).setEnabled(false);
+                menu.show();
+            });
             h.addView(appearance,-2,dp(a,48));
         }
-        if (showDebug != null || standalone) {
-            Icon bug = new Icon(a,DIAGNOSTICS,BLUE);
-            bug.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
-            bug.setContentDescription("Debug");
-            bug.setEnabled(!standalone);
-            bug.setFocusable(!standalone);
-            bug.setBackground(surface(a,BG,0,8));
-            if(standalone)bug.setAlpha(.55f);
-            else bug.setOnClickListener(v -> showDebug.run());
-            if(android.os.Build.VERSION.SDK_INT>=26)bug.setTooltipText("Debug");
-            h.addView(bug,dp(a,48),dp(a,48));
-        }
     }
+    private static final String TITLE="app-title";
     static LinearLayout eqMenu(Activity a,LinearLayout parent,int selected,IntConsumer choose){
         return eqMenu(a,parent,selected,false,choose);
     }
     static LinearLayout eqMenu(Activity a,LinearLayout parent,int selected,boolean standalone,IntConsumer choose){
-        LinearLayout row=new LinearLayout(a);parent.addView(row);
-        int[] dests={EQ,TUNING,BLIND};String[] labels={"Filters","Auto EQ","Blind A/B"};
+        LinearLayout row=segments(a);
+        LinearLayout.LayoutParams place=new LinearLayout.LayoutParams(-1,-2);
+        place.setMargins(dp(a,12),dp(a,4),dp(a,12),dp(a,6));
+        View title=shortWindow(a)?parent.findViewWithTag(TITLE):null;
+        if(title!=null){
+            // The sections take the place of the app name, which stays as the description of its mark.
+            LinearLayout header=(LinearLayout)title.getParent();
+            int at=header.indexOfChild(title);
+            header.getChildAt(at-1).setContentDescription(((TextView)title).getText());
+            header.removeView(title);
+            LinearLayout.LayoutParams joined=new LinearLayout.LayoutParams(0,-2,1);
+            joined.setMargins(dp(a,12),0,dp(a,12),0);
+            header.addView(row,at,joined);
+        }else parent.addView(row,place);
+        int[] dests={EQ,TUNING,BLIND};String[] labels={"Filters","Auto EQ","Compare"};
         for(int i=0;i<dests.length;i++){
             int dest=dests[i];
             Button b=CompanionActions.buttonForSize(a,labels[i],false,()->{
@@ -257,6 +313,11 @@ final class LabStyle {
             button.setSelected(active);
         }
     }
+    /** A phone on its side. Rows above and below the page are joined there, so the page itself keeps some height. */
+    static boolean shortWindow(Context c) {
+        android.content.res.Configuration now = c.getResources().getConfiguration();
+        return now.screenHeightDp < 480 && now.screenWidthDp >= 600 && now.fontScale <= 1.5f;
+    }
     static LinearLayout nav(Activity a, LinearLayout root, int active, IntConsumer select) {
         return nav(a,root,active,false,select);
     }
@@ -272,6 +333,7 @@ final class LabStyle {
         View edge = new View(a);
         edge.setBackgroundColor(LINE);
         root.addView(edge, -1, dp(a, 1));
+        boolean flat = shortWindow(a);
         LinearLayout nav = new LinearLayout(a);
         nav.setBackgroundColor(BG);
         nav.setPadding(dp(a, 5), dp(a, 4), dp(a, 5), dp(a, 3));
@@ -279,10 +341,11 @@ final class LabStyle {
         for (int i = 0; i < names.length; i++) {
             final int dest = destinations[i];
             boolean on = dest == active;
+            int fill = !on ? BG : MONO ? PILL : ACTIVE, ink = on && MONO ? PILL_INK : INK;
             LinearLayout item = new LinearLayout(a);
-            item.setOrientation(LinearLayout.VERTICAL);
+            item.setOrientation(flat ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
             item.setGravity(Gravity.CENTER);
-            item.setBackground(surface(a, on ? ACTIVE : BG, 0, 12));
+            item.setBackground(surface(a, fill, on ? LINE : 0, 14));
             item.setSelected(on);
             item.setContentDescription(names[i]);
             boolean enabled=!standalone || dest!=AUDIO;
@@ -290,12 +353,17 @@ final class LabStyle {
             item.setFocusable(enabled);
             if(enabled)item.setOnClickListener(v -> {if(!on)select.accept(dest);});
             else item.setAlpha(.55f);
-            item.setForeground(new RippleDrawable(ColorStateList.valueOf((BLUE & 0xffffff)|0x30000000),null,box(a,0xffffffff,0,12)));
-            item.addView(new Icon(a, dest, on ? BLUE : MUTED), dp(a, 28), dp(a, 26));
-            TextView label = text(a, names[i], 12, on ? BLUE : MUTED, on);
+            item.setForeground(new RippleDrawable(ColorStateList.valueOf((INK & 0xffffff)|0x30000000),null,box(a,0xffffffff,0,14)));
+            item.addView(new Icon(a, dest, ink), dp(a, 28), dp(a, 26));
+            TextView label = text(a, names[i], 12, ink, true);
             label.setGravity(Gravity.CENTER);
-            item.addView(label);
-            LinearLayout.LayoutParams placement = new LinearLayout.LayoutParams(0, dp(a, 54), 1);
+            label.setMaxLines(1);
+            // Five names share the width, so large text grows until its name would be cut off.
+            float grown = Math.min(1.6f, a.getResources().getConfiguration().fontScale);
+            label.setAutoSizeTextTypeUniformWithConfiguration(8, Math.round(12 * grown), 1, android.util.TypedValue.COMPLEX_UNIT_DIP);
+            item.addView(label, flat ? dp(a, 56 * Math.max(1, grown)) : -1, dp(a, 18 * Math.max(1, grown)));
+            LinearLayout.LayoutParams placement = new LinearLayout.LayoutParams(0,
+                    dp(a, flat ? 48 : 38 + 18 * Math.max(1, grown)), 1);
             placement.setMarginStart(dp(a, 2));
             placement.setMarginEnd(dp(a, 2));
             nav.addView(item, placement);
@@ -306,7 +374,7 @@ final class LabStyle {
         LinearLayout card = new LinearLayout(c);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(c, 14), dp(c, 8), dp(c, 14), dp(c, 10));
-        card.setBackground(box(c, PANEL, LINE, 18));
+        card.setBackground(box(c, PANEL, LINE, 16));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.topMargin = dp(c, 10);
         p.addView(card, lp);

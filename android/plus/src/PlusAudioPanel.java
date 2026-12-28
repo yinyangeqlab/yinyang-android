@@ -16,7 +16,10 @@ final class PlusAudioPanel extends LinearLayout {
     private final Button[] inputs=new Button[INPUT_IDS.length];
     private final TextView inputState, inputHelp, overview;
     private final AndroidAudioOptions androidAudio;
-    private boolean inputPending, inputWritable, usbInputWritable;
+    private boolean inputPending;
+    private PlusUsbProtocol.Status connection;
+    private final TextView outputBlocked, inputBlocked, usbBlocked, meterBlocked, swapDetail;
+    private final LinearLayout inputMeters;
     private final LinearLayout meters;
     private final Switch volumeLock;
     interface DacChange { void set(PlusLevels shown, boolean amp, int choice); }
@@ -37,7 +40,7 @@ final class PlusAudioPanel extends LinearLayout {
         this.adjust = adjust; this.usb = usb;
         audio = c.getSystemService(AudioManager.class);
         setOrientation(VERTICAL);
-        LinearLayout hardware = card(c, this);
+        LinearLayout hardware = section("Levels");
         overview=label(hardware,"",17);
         hardwareValue = label(hardware, "Hardware volume", 19);
         hw = slider(hardware, "5K Plus hardware volume", BLUE);
@@ -62,50 +65,51 @@ final class PlusAudioPanel extends LinearLayout {
         LabStyle.divider(c,meters);
         voltage = label(meters, "", 14);
         latency = label(meters,"",14);
-        label(meters, "Input RMS", 19);
-        left = label(meters, "Left", 15);
-        leftBar = meter(meters, CompanionEditor.left(c,null));
-        right = label(meters, "Right", 15);
-        rightBar = meter(meters, CompanionEditor.right(c));
+        label(meters, "Input Level", 19);
+        meterBlocked = label(meters, "", 14);
+        inputMeters = new LinearLayout(c); inputMeters.setOrientation(VERTICAL); meters.addView(inputMeters,-1,-2);
+        left = label(inputMeters, "Left", 15);
+        leftBar = meter(inputMeters, CompanionEditor.left(c,null));
+        right = label(inputMeters, "Right", 15);
+        rightBar = meter(inputMeters, CompanionEditor.right(c));
 
-
-        LinearLayout dac=this;
-        CompanionActions.sectionTitle(this,"Output");
+        LinearLayout dac = section("Output");
+        outputBlocked = label(dac, "", 14);
         String[] choices = {"Normal","High","Standard","Performance"};
         for (int group=0; group<2; group++) {
             boolean amp = group == 0;
-            label(dac, amp ? "Amplifier gain" : "DAC profile",19);
-            LinearLayout options = new LinearLayout(c);
+            label(dac, amp ? "Amplifier Gain" : "DAC Profile",19);
+            LinearLayout options = choices(dac);
             for (int k=0; k<2; k++) {
                 int choice = k, index = group * 2 + k;
                 Button button = CompanionActions.secondary(c,choices[index],() -> {
                     if (shown != null) dacChange.set(shown,amp,choice);
                 });
+                button.setContentDescription((amp ? "Amplifier gain, " : "DAC profile, ") + choices[index]);
                 dacButtons[index] = button;
-                options.addView(button,new LinearLayout.LayoutParams(0,-2,1));
+                segment(options, button);
             }
-            dac.addView(options);
             label(dac, amp ? "Normal reduces noise and saves battery with sensitive earphones. High provides more voltage for headphones that need extra headroom."
                     : "Standard balances sound quality and battery life. Performance prioritizes DAC performance and uses more power.",14);
             dac.addView(AndroidAudioOptions.guide(c,amp,true));
         }
         effective = label(dac,"",14);
-        label(dac,"Channel routing",19);
+        label(dac,"Channel Routing",19);
         swapChannels = CompanionActions.secondary(c,"Channel Swap",swap);
         dac.addView(swapChannels);
-        label(dac,"Swaps the DAC outputs and the active left and right Channel Match preamps and filters. Main EQ stays in place.",14);
-        LinearLayout source = this;
-        CompanionActions.sectionTitle(this,"Inputs");
-        label(source,"Preferred input",19);
+        swapDetail = label(dac,"",14);
+        LinearLayout source = section("Inputs");
+        inputBlocked = label(source, "", 14);
+        label(source,"Preferred Input",19);
         inputState=label(source,"",14);
         String[] titles={"Bluetooth 1","Bluetooth 2","USB DAC"};
-        LinearLayout row=new LinearLayout(c);
-        source.addView(row);
+        LinearLayout row = choices(source);
         for(int i=0;i<inputs.length;i++) {
             int selected=INPUT_IDS[i];
             inputs[i]=CompanionActions.secondary(c,titles[i],()->{ if(shown!=null) inputChange.set(shown,selected); });
-            row.addView(inputs[i],new LinearLayout.LayoutParams(0,-2,1));
+            segment(row, inputs[i]);
         }
+        usbBlocked = label(source, "", 14);
         inputHelp = label(source, "Start playback on the input you want to hear.", 14);
         usbModes=new CompanionActions.UsbModes(c,(before,target)->{
             if(shown!=null && before!=target)usbChange.set(shown,target);
@@ -137,8 +141,28 @@ final class PlusAudioPanel extends LinearLayout {
             }
         });
         refreshPhone();
-        update(null, false, false, "");
+        update(null, null, "");
     }
+    /** One thin-lined panel per group, headed like the sections on the website. */
+    private LinearLayout section(String title) {
+        CompanionActions.sectionTitle(this, title);
+        return card(getContext(), this);
+    }
+    private LinearLayout choices(LinearLayout panel) {
+        LinearLayout row = segments(getContext());
+        panel.addView(row, -1, -2);
+        return row;
+    }
+    private static void segment(LinearLayout row, Button option) {
+        option.setMinimumWidth(0);
+        row.addView(option, new LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1));
+    }
+    private static void explain(TextView view, String reason) {
+        view.setVisibility(reason == null || reason.isEmpty() ? GONE : VISIBLE);
+        if (reason != null && !reason.contentEquals(view.getText())) view.setText(reason);
+    }
+    /** A reason only once connected. Offline, the first line of the page already says to connect. */
+    private String blocker(PlusSupport operation) { return connection == null ? null : operation.blocker(connection); }
     private TextView label(LinearLayout panel,String title,int size) {
         TextView v = text(getContext(), title, size, size == 19 ? INK : MUTED, size == 19);
         v.setPadding(0,dp(getContext(),5),0,dp(getContext(),4));
@@ -176,10 +200,14 @@ final class PlusAudioPanel extends LinearLayout {
     private void displayGain(int raw, int step) {
         hardwareValue.setText(Peq.fmt("Hardware  ·  %+.1f dB  ·  %d%%",raw/60.0, Math.round(step*100f/120))+(dragging?monitor.sliderEstimate():""));
     }
-    void routing(boolean allowed, boolean pending, boolean busy, PlusLevels levels) {
-        swapChannels.setText(busy ? "Verifying channel swap…" : pending ? "Finish channel swap" :
-                levels != null && levels.channelsSwapped ? "Restore normal channels" : "Channel Swap");
-        swapChannels.setEnabled(allowed && !busy);
+    void routing(String blocker, boolean pending, boolean busy, PlusLevels levels) {
+        swapChannels.setText(busy ? "Verifying channel swap…" : pending ? "Finish Channel Swap" :
+                levels != null && levels.channelsSwapped ? "Restore Normal Channels" : "Swap Left and Right");
+        swapChannels.setEnabled(blocker == null && !busy);
+        explain(swapDetail, connection != null && blocker != null && !busy ? blocker
+                : pending ? "The last swap was interrupted. Finish it so routing and Channel Match agree again."
+                : (levels != null && levels.channelsSwapped ? "Left and right are swapped at the DAC outputs. " : "")
+                + "Swaps the DAC outputs together with left and right Channel Match. Main EQ stays in place.");
     }
     void inputPending(boolean pending) {
         inputPending=pending;
@@ -194,16 +222,22 @@ final class PlusAudioPanel extends LinearLayout {
                 button.setSelected(selected);
                 button.setTag(true);
             }
-            boolean supported = INPUT_IDS[i] == PlusLevels.USB_INPUT ? usbInputWritable : inputWritable;
-            button.setEnabled(!inputPending && supported && shown != null && shown.canSelectInput(INPUT_IDS[i]));
+            PlusSupport choice = INPUT_IDS[i] == PlusLevels.USB_INPUT ? PlusSupport.USB_INPUT : PlusSupport.BLUETOOTH_INPUT;
+            button.setEnabled(!inputPending && choice.on(connection) && shown != null && shown.canSelectInput(INPUT_IDS[i]));
         }
     }
 
-    void update(PlusLevels levels, boolean supported, boolean legacyInputControls, String batteryEta) {
+    void update(PlusLevels levels, PlusUsbProtocol.Status device, String batteryEta) {
         shown = levels;
-        inputWritable = supported;
-        usbInputWritable = supported && legacyInputControls;
-        String inputInstruction = legacyInputControls && Build.VERSION.SDK_INT >= 33
+        connection = device;
+        boolean supported = PlusSupport.LEVELS.on(device);
+        explain(outputBlocked, blocker(PlusSupport.LEVELS));
+        explain(inputBlocked, blocker(PlusSupport.BLUETOOTH_INPUT));
+        explain(usbBlocked, supported ? blocker(PlusSupport.USB_INPUT) : null);
+        String noMeter = blocker(PlusSupport.METER);
+        explain(meterBlocked, noMeter);
+        inputMeters.setVisibility(noMeter == null ? VISIBLE : GONE);
+        String inputInstruction = PlusSupport.PHONE_MEDIA.on(device) && Build.VERSION.SDK_INT >= 33
                 ? "Switching away can pause this phone’s media. Choose its Bluetooth input to resume."
                 : "Start playback on the input you want to hear.";
         if (!inputInstruction.contentEquals(inputHelp.getText())) inputHelp.setText(inputInstruction);
@@ -211,7 +245,7 @@ final class PlusAudioPanel extends LinearLayout {
                 new PlusUsbProtocol.Status("",PlusPreset.Mode.LAYERED,null,null,0));
         androidAudio.updateStreamFormat(levels!=null && levels.playingBluetooth(),
                 status==null ? 0 : status.sampleRate, status==null ? 0 : status.bits);
-        usbModes.update(levels==null?-1:levels.usbMode,supported && levels!=null && !levels.voice);
+        usbModes.update(levels==null?-1:levels.usbMode,PlusSupport.USB_MODE.on(device) && levels!=null && !levels.voice);
         ((FilledVolumeBar)hw).hardware(levels==null?0:levels.floor(),levels!=null);
         monitor.update(levels==null?Double.NaN:levels.left,levels==null?Double.NaN:levels.right,
                 levels==null?Double.NaN:levels.muted?0:levels.millivolts,levels==null?0:levels.headphoneOhms,levels==null?0:levels.sensitivity);
@@ -227,11 +261,10 @@ final class PlusAudioPanel extends LinearLayout {
                 LabStyle.tab(control,selected); control.setTag(true); control.setSelected(selected);
             }
             control.setEnabled(supported && levels != null && !levels.voice && !selected);
-            if (selected) control.setTextColor(BLUE);
         }
         effective.setVisibility(levels==null?GONE:VISIBLE);
         effective.setText(levels == null ? "" :
-                "Effective profile · " + (levels.effectiveProfile == 1 ? "Performance" : levels.effectiveProfile == 0 ? "Standard" : "Unavailable"));
+                "Effective profile now · " + (levels.effectiveProfile == 1 ? "Performance" : levels.effectiveProfile == 0 ? "Standard" : "Unavailable"));
         long time = android.os.SystemClock.elapsedRealtime();
         if (levels == null || lastLatencyUpdate == 0 || time - lastLatencyUpdate >= 2000) {
         lastLatencyUpdate = levels == null ? 0 : time;
@@ -242,14 +275,14 @@ final class PlusAudioPanel extends LinearLayout {
         boolean writable = supported && levels != null && levels.adjustable();
         lastWritable=writable;hw.setEnabled(writable && !volumeLock.isChecked());
         meters.setVisibility(levels==null?GONE:VISIBLE);
-        if(levels==null)overview.setText("Connect your 5K Plus in Device to see live levels.");
+        if(levels==null)overview.setText("Connect your 5K Plus on the Device page to see live levels.");
         else {
             overview.setText(levels.streamTitle(status)+"\n"+(levels.muted?"Muted":Peq.fmt("Total %+.2f dB",(levels.source+levels.gain)/60.0))
                     +(status.percent<0?"":"   ·   Battery "+status.percent+"%   ·   "+batteryEta)
                     +(status.output.isEmpty()?"":"   ·   "+status.output)+"\n"+levels.filterName());
         }
         if (levels == null) {
-            hw.setProgress(0); hardwareValue.setText("Hardware volume"); voltage.setText("Connect the 5K Plus to read its levels.");
+            hw.setProgress(0); hardwareValue.setText("Hardware volume"); voltage.setText("");
         } else {
             int step = Math.max(0,Math.min(120,Math.round((levels.gain-levels.floor())/30f)));
             if (!dragging) { hw.setProgress(step); displayGain(levels.gain,step); }

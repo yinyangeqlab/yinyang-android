@@ -74,18 +74,18 @@ final class Downloads {
         }
     }
 
-    static void save(Context context, Updates updates, Updates.App app, Uri destination, boolean folder) throws Exception {
+    static void save(Context context, Updates updates, Updates.App app, Uri folder) throws Exception {
         ContentResolver resolver = context.getContentResolver();
-        Uri target = folder ? null : destination;
+        Uri target = null;
         File verified = null;
         boolean stored = false;
         try {
             verified = updates.downloadVerified(app);
-            if (folder) {
-                Uri parent = DocumentsContract.buildDocumentUriUsingTree(destination, DocumentsContract.getTreeDocumentId(destination));
+            if (folder != null) {
+                Uri parent = DocumentsContract.buildDocumentUriUsingTree(folder, DocumentsContract.getTreeDocumentId(folder));
                 target = DocumentsContract.createDocument(resolver, parent, MIME, fileName(app));
                 if (target == null) throw new IOException("Cannot create a download.");
-            } else if (target == null) {
+            } else {
                 ContentValues entry = new ContentValues();
                 entry.put(MediaStore.MediaColumns.DISPLAY_NAME, fileName(app));
                 entry.put(MediaStore.MediaColumns.MIME_TYPE, MIME);
@@ -102,7 +102,7 @@ final class Downloads {
                 while ((length = source.read(buffer)) != -1)
                     output.write(buffer, 0, length);
             }
-            if (destination == null) {
+            if (folder == null) {
                 ContentValues complete = new ContentValues();
                 complete.put(MediaStore.MediaColumns.IS_PENDING, 0);
                 if (resolver.update(target, complete, null, null) != 1)

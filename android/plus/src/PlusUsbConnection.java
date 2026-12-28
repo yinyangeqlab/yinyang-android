@@ -55,6 +55,7 @@ final class PlusUsbConnection {
     private static final class InterruptTransport implements PlusUsbProtocol.Transport {
         private final UsbDeviceConnection connection;
         private final UsbEndpoint in, out;
+        private boolean closed;
 
         InterruptTransport(UsbDeviceConnection connection, UsbEndpoint in, UsbEndpoint out) {
             this.connection = connection;
@@ -71,18 +72,31 @@ final class PlusUsbConnection {
             return Arrays.copyOf(report, transfer(in, report, timeoutMillis));
         }
 
+        /**
+         * Android hands a canceled request back once more. Left there, the next transfer would receive it instead of
+         * its own, so a restore that follows a timeout would fail on a working link.
+         */
+        private boolean finished(UsbRequest request) {
+            request.cancel();
+            try { return connection.requestWait(500) == request; }
+            catch (TimeoutException stuck) { return false; }
+        }
+
         private int transfer(UsbEndpoint endpoint, byte[] bytes, int timeoutMillis) throws IOException {
+            if (closed) throw new IOException("The USB control link stopped. Reconnect the 5K Plus.");
             ByteBuffer data = ByteBuffer.wrap(bytes);
             UsbRequest request = new UsbRequest();
             try {
                 if (!request.initialize(connection, endpoint) || !request.queue(data))
                     throw new IOException("Android could not queue the USB transfer.");
                 try {
-                    if (connection.requestWait(timeoutMillis) != request)
+                    if (connection.requestWait(timeoutMillis) != request) {
+                        closed = true;
                         throw new IOException("The USB device disconnected.");
+                    }
                     return data.position();
                 } catch (TimeoutException e) {
-                    request.cancel();
+                    closed = !finished(request);
                     throw new IOException("The 5K Plus did not answer. Check the USB cable and close the official app.", e);
                 }
             } finally {

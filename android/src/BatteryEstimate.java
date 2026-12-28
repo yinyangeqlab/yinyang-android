@@ -4,7 +4,7 @@ import java.util.Locale;
 
 /** Estimates remaining runtime from observed battery drain for the active device link. */
 final class BatteryEstimate {
-    private static final String LABEL = "Time ETA · ";
+    private static final String LABEL = "Time left · ";
     static final String UNAVAILABLE = LABEL + "Unavailable";
     private static final long MINUTE = 60000;
     private static final long MAX_SAMPLE_GAP = 90000;

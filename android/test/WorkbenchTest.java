@@ -72,6 +72,194 @@ public final class WorkbenchTest {
         check(!history.canRedo() && history.undo(changed).same(original));
         history.reload(1, "not-valid-base64", "");
         check(!history.canUndo() && !history.canRedo());
+
+        // Replacing a whole draft keeps the earlier one, whatever the stored steps look like.
+        String steps = EqEditHistory.replacing(1, "", changed, null, null);
+        steps = EqEditHistory.replacing(1, steps, original, null, null);
+        history.reload(1, steps, "");
+        check(history.undo(original).same(original) && history.undo(original).same(changed) && !history.canUndo());
+        check(EqEditHistory.replacing(1, "", null, null, null).isEmpty());
+
+        // After an L/R swap, Undo and Redo put each filter on the same ear as before.
+        Peq edited = changed.copy();
+        edited.band(0, 0, 5, 6000, -10, 3072);
+        history.clear();
+        history.record(original, changed);
+        history.record(changed, edited);
+        check(history.undo(edited).same(changed));
+        history.swapChannels();
+        check(history.redo(changed.swapChannels()).same(edited.swapChannels()));
+        check(history.undo(edited.swapChannels()).same(changed.swapChannels()));
+        check(history.undo(changed.swapChannels()).same(original.swapChannels()) && !history.canUndo());
+    }
+
+    private static EqEditHistory.Source named(String name, String file, String pair, Peq reload) {
+        return new EqEditHistory.Source(name, file, false, pair, null, reload);
+    }
+
+    /** Undo after loading brings back the name, the file and the pair, for both stages of one load. */
+    private static void loadedDrafts() {
+        Peq a = Peq.flat(0), b = a.copy(), matchA = Peq.flat(1), matchB = matchA.copy();
+        b.pre(0, -40);
+        matchA.pre(0, -10);
+        matchB.pre(1, -20);
+        EqEditHistory main = new EqEditHistory(), match = new EqEditHistory(), stored = new EqEditHistory();
+        // Stored and read again, as after the app was closed.
+        main.reload(0, EqEditHistory.replacing(0, "", a, named("A, 1:2", "content://a", "Pair A", a), "load1"), "");
+        match.reload(1, EqEditHistory.replacing(1, "", matchA, named("Match A", null, "Pair A", matchA), "load1"), "");
+        check(main.movesWith(match, true) && !main.movesWith(match, false));
+        EqEditHistory.Step back = main.move(true, b, named("B", "content://b", "Pair B", b));
+        EqEditHistory.Step backMatch = match.move(true, matchB, named("Match B", "content://m", "Pair B", matchB));
+        check(back.eq.same(a) && back.source.name.equals("A, 1:2") && back.source.document.equals("content://a")
+                && back.source.pair.equals("Pair A") && back.source.reload.same(a));
+        check(backMatch.eq.same(matchA) && backMatch.source.document == null && backMatch.source.pairTitle == null);
+        // Redo belongs together as well and returns the loaded names.
+        stored.reload(1, match.undoBlocks(), match.redoBlocks());
+        check(main.movesWith(stored, false));
+        check(main.move(false, a, back.source).source.name.equals("B"));
+        // Turning the ears turns the reload point that a step carries.
+        stored.swapChannels();
+        EqEditHistory.Step turned = stored.move(false, matchA.swapChannels(), backMatch.source.swapChannels());
+        check(turned.eq.same(matchB.swapChannels()) && turned.source.reload.same(matchB.swapChannels())
+                && turned.source.name.equals("Match B"));
+
+        // Later edits of one stage are not taken back by Undo in the other one.
+        main.reload(0, EqEditHistory.replacing(0, "", a, named("A", null, null, null), "load2"), "");
+        match.reload(1, EqEditHistory.replacing(1, "", matchA, named("Match A", null, null, null), "load2"), "");
+        match.record(matchB, matchA);
+        check(!main.movesWith(match, true) && match.holds(main.nextLoad(true), true));
+        // An ordinary edit keeps the name. The same filters under another name are still a step.
+        check(match.move(true, matchA, null).source == null);
+        check(!EqEditHistory.replacing(0, "", a, named("A", null, null, null), null).isEmpty());
+        // Steps of earlier versions are still read.
+        main.reload(0, Base64.getEncoder().encodeToString(a.bytes), "");
+        check(main.nextLoad(true) == null && main.undo(b).same(a));
+
+        // A Match that was only opened is not unsaved work, also after both were turned.
+        check(!EqEditHistory.edited(true, matchA, matchA.copy()) && EqEditHistory.edited(true, matchA, matchB));
+        check(!EqEditHistory.edited(true, matchA.swapChannels(), matchA.swapChannels()));
+        check(!EqEditHistory.edited(false, matchA, matchB) && EqEditHistory.edited(true, matchA, null));
+    }
+
+    /** The outputs were read for the first time, or another controller exchanged them. */
+    private static void draftRouting() throws Exception {
+        Peq saved = Peq.flat(1), draft = saved.copy();
+        draft.pre(1, -10);
+        draft.band(1, 0, 5, 6000, -10, 3072);
+        PeqSession s = new PeqSession(1, 24, saved);
+        ChannelRouting.Turn turn = ChannelRouting.follow(null, true, true, draft, null, saved);
+        check(turn.draft && turn.records && !turn.confirmed);
+        check(ChannelRouting.follow(true, false, true, draft, s, saved).draft);
+        turn = ChannelRouting.follow(false, false, true, draft, s, saved);
+        check(!turn.draft && !turn.records && !turn.confirmed && !turn.copyDevice);
+
+        // Played live but not saved. Another phone then exchanged the outputs and the filters together.
+        s.confirmed = draft.copy();
+        turn = ChannelRouting.follow(false, true, true, draft, s, draft.swapChannels());
+        check(turn.draft && turn.confirmed && turn.records);
+        Wire w = new Wire();
+        w.swapped = true;
+        w.block[1] = draft.swapChannels();
+        w.selected[1] = 255;
+        s.confirmed = draft.swapChannels();
+        try (GaiaProbe.Connection link = w.connect()) { s.guard(link.read(), false); checks++; }
+        s.confirmed = draft.copy();
+        // Only the outputs changed. The draft keeps showing what plays, and the older steps still follow the ears.
+        turn = ChannelRouting.follow(false, true, true, draft, s, draft);
+        check(!turn.draft && !turn.confirmed && turn.records);
+        // Changed to something else: the draft is turned before the listener chooses which one to keep.
+        check(ChannelRouting.follow(false, true, true, draft, s, saved).draft);
+        // An interrupted write keeps its exact recovery copy.
+        s.pending = draft.copy();
+        turn = ChannelRouting.follow(false, true, true, draft, s, draft.swapChannels());
+        check(turn.draft && !turn.confirmed);
+
+        // Nothing was edited: the stored copy follows the 5K, but its Undo steps and reload point still turn.
+        s = new PeqSession(1, 24, draft);
+        turn = ChannelRouting.follow(false, true, false, draft, s, saved);
+        check(turn.copyDevice && turn.records && !turn.draft && !turn.confirmed);
+        // Read from this 5K before its outputs were recorded: everything already has its order.
+        turn = ChannelRouting.follow(null, true, false, draft, s, draft);
+        check(!turn.copyDevice && !turn.records);
+    }
+
+    /** A Q field shows two decimals and never rounds the stored filter by itself. */
+    private static void shownQ() {
+        check(Peq.qText(717).equals("0.7") && Peq.qText(1024).equals("1") && Peq.qText(10240).equals("10")
+                && Peq.qText(1448).equals("1.41"));
+        for (int raw = 10; raw <= 15360; raw++)
+            if (Peq.number(Peq.qValue(Peq.qText(raw), raw), 0.009765625, 15, 1024, "Q") != raw)
+                throw new AssertionError("Q " + raw + " changed");
+        checks++;
+        check(Peq.qValue("1.5", 1448).equals("1.5"));
+    }
+
+    /** Leaving an unfinished write or save names the loss, keeps the way back and claims nothing. */
+    private static void unfinishedWork() throws Exception {
+        Peq saved = Peq.flat(0), wanted = saved.copy(), part = saved.copy();
+        wanted.pre(0, -40);
+        wanted.band(0, 0, 5, 1000, 20, 1024);
+        part.pre(0, -40);
+        PeqSession s = new PeqSession(0, 24, saved);
+        check(s.unfinishedLoss() == null);
+        s.pending = wanted.copy();
+        check(s.unfinishedLoss().contains("interrupted"));
+        check(PeqSession.place(false, false, s, wanted, 24, -1).startsWith("Not confirmed"));
+        PeqSession next = PeqSession.adopt(s, 0, 255, part);
+        check(next.pending == null && next.confirmed.same(part) && next.originalSelector == 24 && next.original.same(saved));
+        check(PeqSession.unverifiedSlot(s, 255) == -1);
+        // The preset from before the interrupted write can still be brought back.
+        Wire w = new Wire();
+        w.block[0] = part.copy();
+        w.selected[0] = 255;
+        try (GaiaProbe.Connection link = w.connect()) { next.restore(link, link.read()); }
+        check(w.selected[0] == 24);
+        check(PeqSession.adopt(s, 0, 30, part).originalSelector == 30);
+
+        s.pending = null;
+        s.saveTarget = 30;
+        check(s.unfinishedLoss().contains("slot 9"));
+        check(PeqSession.place(false, false, s, wanted, 30, -1).equals("Save to slot 9 not confirmed"));
+        next = PeqSession.adopt(s, 0, 30, wanted);
+        int slot = PeqSession.unverifiedSlot(s, 30);
+        check(slot == 30 && next.saveTarget == -1);
+        check(PeqSession.place(true, true, next, wanted, 30, slot).equals("Playing on the 5K · Slot 9 was not checked"));
+        check(PeqSession.unverifiedSlot(s, 25) == -1 && PeqSession.unverifiedSlot(null, 30) == -1);
+    }
+
+    private static void listenerState() throws Exception {
+        Peq saved = Peq.flat(0), draft = saved.copy();
+        draft.pre(0, -40);
+        PeqSession s = new PeqSession(0, 24, saved);
+        check(PeqSession.place(false, false, null, draft, -1, -1).equals("Phone draft"));
+        check(PeqSession.place(true, true, s, draft, 24, -1).equals("Phone draft · Not playing"));
+        check(PeqSession.place(true, true, s, saved, 24, -1).equals("Playing on the 5K · Saved in slot 3"));
+        check(PeqSession.place(true, false, s, saved, 24, -1).equals("On the 5K · EQ is off · Saved in slot 3"));
+        s.confirmed = draft.copy();
+        check(PeqSession.place(true, true, s, draft, 255, -1).equals("Playing on the 5K · Not saved in a slot"));
+        s.pending = saved.copy();
+        check(PeqSession.place(true, true, s, draft, 255, -1).startsWith("Not confirmed"));
+
+        // A change made in another app is told apart from a lost connection, and nothing is written over it.
+        Wire w = new Wire();
+        PeqSession open = new PeqSession(0, 24, w.block[0]);
+        Peq outside = Peq.flat(0);
+        outside.pre(0, -55);
+        w.block[0] = outside.copy();
+        w.selected[0] = 255;
+        try (GaiaProbe.Connection link = w.connect()) {
+            EqSnapshot now = link.read();
+            try {
+                open.preview(link, now, draft, x -> {});
+                throw new AssertionError("Wrote over an outside change");
+            } catch (PeqSession.Changed expected) { checks++; }
+            check(w.block[0].same(outside) && open.pending == null);
+            w.selected[0] = 30;
+            try {
+                open.guard(link.read(), false);
+                throw new AssertionError("Missed another preset");
+            } catch (PeqSession.Changed expected) { checks++; }
+        }
     }
 
     private static void dacCommands() throws Exception {
@@ -100,7 +288,7 @@ public final class WorkbenchTest {
         BatteryEstimate estimate = BatteryEstimate.forLink("first-link");
         for (int i = 0; i < 14; i++)
             check(estimate.update(i < 7 ? 13 : 12, null, i * minute).endsWith("Estimating"));
-        check(estimate.update(11, null, 14 * minute).equals("Time ETA · 1:17"));
+        check(estimate.update(11, null, 14 * minute).equals("Time left · 1:17"));
         check(BatteryEstimate.forLink("first-link").update(11, null, 15 * minute).endsWith("1:16"));
         check(estimate.update(10, null, 17 * minute).endsWith("Estimating"));
         check(estimate.update(10, "Charging", 18 * minute).endsWith("Charging"));
@@ -111,11 +299,11 @@ public final class WorkbenchTest {
         int[] samples = {52, 52, 51, 50, 50};
         for (int i = 0; i < samples.length; i++)
             check(earlyDrop.update(samples[i], null, i * minute).endsWith("Estimating"));
-        check(earlyDrop.update(50, null, 5 * minute).equals("Time ETA · 2:05"));
-        check(earlyDrop.update(50, null, 6 * minute).equals("Time ETA · 2:04"));
+        check(earlyDrop.update(50, null, 5 * minute).equals("Time left · 2:05"));
+        check(earlyDrop.update(50, null, 6 * minute).equals("Time left · 2:04"));
     }
 
-    private static void powerAndPresets() throws IOException {
+    private static void powerAndPresets() throws Exception {
         Wire wire=new Wire();
         wire.block[0].pre(0,-23);
         wire.block[1].pre(1,-7);
@@ -143,6 +331,19 @@ public final class WorkbenchTest {
             EqSnapshot renamed=PresetDirectory.name(link,moved,0,6,"Renamed");
             EqSnapshot reset=PresetDirectory.organize(link,renamed,0,6,-1,"Renamed",false);
             check(PresetDirectory.named(reset,0,6) && PeqSession.block(reset,0).same(Peq.flat(0)));
+            Peq filled=Peq.flat(0);filled.pre(0,-31);
+            wire.slots[0][6]=filled.copy();
+            wire.block[0]=filled.copy();
+            Peq[] kept={null};
+            EqSnapshot emptied=PresetDirectory.organize(link,link.read(),0,6,-1,"Renamed",false,saved->kept[0]=saved);
+            check(filled.same(kept[0]) && wire.slots[0][6].same(Peq.flat(0)));
+            wire.slots[0][6]=filled.copy();
+            wire.block[0]=filled.copy();
+            rejects(()->PresetDirectory.organize(link,emptied,0,6,-1,"Renamed",false,saved->{throw new IOException("disk full");}));
+            check(wire.slots[0][6].same(filled));
+            wire.slots[0][6]=Peq.flat(0);
+            wire.block[0]=Peq.flat(0);
+            reset=PresetDirectory.select(link,link.read(),0,28);
             EqSnapshot removed=PresetDirectory.organize(link,reset,0,6,-1,"Renamed",true);
             check(!PresetDirectory.named(removed,0,6) && PeqSession.selector(removed,0)==0);
         }
@@ -170,6 +371,11 @@ public final class WorkbenchTest {
         usbSettings();
         dacCommands();
         editHistory();
+        draftRouting();
+        loadedDrafts();
+        shownQ();
+        unfinishedWork();
+        listenerState();
         check(ConsolePresence.target(ConsolePresence.State.AWAKE,false,true)==1);
         check(ConsolePresence.target(ConsolePresence.State.STANDBY,false,true)==0);
         check(ConsolePresence.target(ConsolePresence.State.AWAKE,true,true)==0);

@@ -23,6 +23,9 @@ final class CompanionLocalBackup {
     private static final Object GATE = new Object();
     private final Context app;
 
+    /** Records the last export could not read. The caller names them, so the backup never looks complete when it is not. */
+    int leftOut;
+
     CompanionLocalBackup(Context context) { app = context.getApplicationContext(); }
 
     private SharedPreferences store(String scope, String dataset) {
@@ -49,15 +52,19 @@ final class CompanionLocalBackup {
 
     byte[] exportLibrary() throws IOException, JSONException {
         JSONObject workspaces = new JSONObject();
+        leftOut = 0;
         for (String scope : scopes()) {
             JSONObject pairs = savedPresets(scope, PAIRS, "pair/");
             JSONObject plus = savedPresets(scope, PLUS, "preset:");
             JSONObject measurements = new JSONObject();
             for (String id : store(scope, MEASUREMENTS).getAll().keySet()) {
-                require(id.matches("[0-9a-f]{64}"));
+                if (!id.matches("[0-9a-f]{64}")) continue;
+                // One missing or damaged curve must not keep every other record out of the backup.
                 try (InputStream curve = curveFile(scope, id).openRead()) {
-                    measurements.put(id, read(curve, MAX_CURVE));
-                }
+                    String data = read(curve, MAX_CURVE);
+                    checkMeasurement(id, data);
+                    measurements.put(id, data);
+                } catch (IOException | JSONException unreadable) { leftOut++; }
             }
             if (pairs.length() + plus.length() + measurements.length() > 0) {
                 workspaces.put(scope, new JSONObject().put("pairedPresets", pairs)
@@ -75,9 +82,14 @@ final class CompanionLocalBackup {
     private JSONObject savedPresets(String scope, String dataset, String prefix) throws JSONException {
         JSONObject result = new JSONObject();
         for (Map.Entry<String, ?> entry : store(scope, dataset).getAll().entrySet()) {
-            if (entry.getKey().startsWith(prefix)) {
-                result.put(entry.getKey().substring(prefix.length()), entry.getValue());
-            }
+            if (!entry.getKey().startsWith(prefix)) continue;
+            String name = entry.getKey().substring(prefix.length());
+            try {
+                if (!(entry.getValue() instanceof String)) throw new JSONException("Unreadable preset.");
+                if (PAIRS.equals(dataset)) checkPair(name, (String) entry.getValue());
+                else checkPlus(name, (String) entry.getValue());
+                result.put(name, entry.getValue());
+            } catch (IOException | JSONException | IllegalArgumentException unreadable) { leftOut++; }
         }
         return result;
     }
@@ -109,43 +121,48 @@ final class CompanionLocalBackup {
             JSONObject workspace = workspaces.getJSONObject(scope);
             require(workspace.length() == 3);
             JSONObject pairs = workspace.getJSONObject("pairedPresets");
-            for (String name : keys(pairs)) {
-                require(!name.trim().isEmpty());
-                JSONArray stages = new JSONArray(text(pairs, name));
-                require(stages.length() == 2);
-                for (int group = 0; group < 2; group++) {
-                    JSONObject stage = stages.getJSONObject(group);
-                    text(stage, "name");
-                    require(new Peq(group, Base64.getDecoder().decode(text(stage, "eq"))).parametric());
-                }
-            }
+            for (String name : keys(pairs)) checkPair(name, text(pairs, name));
             JSONObject plus = workspace.getJSONObject("plusPresets");
-            for (String name : keys(plus)) {
-                require(!name.trim().isEmpty());
-                JSONObject preset = new JSONObject(text(plus, name));
-                text(preset, "name");
-                PlusPreset.Mode.valueOf(text(preset, "mode"));
-                PlusPreset.parse(text(preset, "shared"), false, 30);
-                PlusPreset.parse(text(preset, "match"), true, 20);
-                if (preset.has("inactiveMain")) {
-                    String inactive = text(preset, "inactiveMain");
-                    if (!inactive.isEmpty()) PlusPreset.parse(inactive, false, 30);
-                }
-            }
+            for (String name : keys(plus)) checkPlus(name, text(plus, name));
             JSONObject measurements = workspace.getJSONObject("measurements");
-            for (String id : keys(measurements)) {
-                String data = text(measurements, id);
-                require(data.getBytes(StandardCharsets.UTF_8).length <= MAX_CURVE && matchesCurveId(data, id));
-                JSONObject curve = new JSONObject(data);
-                String type = text(curve, "type");
-                require("ie".equals(type) || "oe".equals(type));
-                require(!text(curve, "name").isEmpty());
-                validatePoints(curve.getJSONArray("points"));
-                if (curve.has("leftPoints") || curve.has("rightPoints")) {
-                    validatePoints(curve.getJSONArray("leftPoints"));
-                    validatePoints(curve.getJSONArray("rightPoints"));
-                }
-            }
+            for (String id : keys(measurements)) checkMeasurement(id, text(measurements, id));
+        }
+    }
+
+    private static void checkPair(String name, String data) throws JSONException, IOException {
+        require(!name.trim().isEmpty());
+        JSONArray stages = new JSONArray(data);
+        require(stages.length() == 2);
+        for (int group = 0; group < 2; group++) {
+            JSONObject stage = stages.getJSONObject(group);
+            text(stage, "name");
+            require(new Peq(group, Base64.getDecoder().decode(text(stage, "eq"))).parametric());
+        }
+    }
+
+    private static void checkPlus(String name, String data) throws JSONException, IOException {
+        require(!name.trim().isEmpty());
+        JSONObject preset = new JSONObject(data);
+        text(preset, "name");
+        PlusPreset.Mode.valueOf(text(preset, "mode"));
+        PlusPreset.parse(text(preset, "shared"), false, 30);
+        PlusPreset.parse(text(preset, "match"), true, 20);
+        if (preset.has("inactiveMain")) {
+            String inactive = text(preset, "inactiveMain");
+            if (!inactive.isEmpty()) PlusPreset.parse(inactive, false, 30);
+        }
+    }
+
+    private static void checkMeasurement(String id, String data) throws JSONException, IOException {
+        require(data.getBytes(StandardCharsets.UTF_8).length <= MAX_CURVE && matchesCurveId(data, id));
+        JSONObject curve = new JSONObject(data);
+        String type = text(curve, "type");
+        require("ie".equals(type) || "oe".equals(type));
+        require(!text(curve, "name").isEmpty());
+        validatePoints(curve.getJSONArray("points"));
+        if (curve.has("leftPoints") || curve.has("rightPoints")) {
+            validatePoints(curve.getJSONArray("leftPoints"));
+            validatePoints(curve.getJSONArray("rightPoints"));
         }
     }
 

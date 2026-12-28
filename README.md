@@ -4,18 +4,18 @@ One companion supports the original Qudelix 5K and the Qudelix 5K Plus. Link one
 
 | Download | Android version | Release |
 | --- | --- | --- |
-| [YinYangEQ App Manager](https://github.com/yinyangeqlab/yinyang-android/releases/latest/download/YinYang-APK-Manager.apk) | 9 or later | v1.6.11 · Build 33 |
-| [YinYang Phone EQ](https://github.com/yinyangeqlab/yinyang-android/releases/latest/download/YinYang-Phone-EQ.apk) | 13 or later, with Shizuku | v0.4.7 · Build 25 |
+| [YYEQ App Manager](https://github.com/yinyangeqlab/yinyang-android/releases/latest/download/YinYang-APK-Manager.apk) | 9 or later | v1.7.0 · Build 34 |
+| [YYEQ PhoneEQ](https://github.com/yinyangeqlab/yinyang-android/releases/latest/download/YinYang-Phone-EQ.apk) | 13 or later, with Shizuku | v0.5.0 · Build 26 |
 
 [Android page and theme gallery](https://yinyangeq.com/android#install) · [Feature guide](FEATURES.md)
 
 ## Install or update
 
-In App Manager, choose **YinYangEQ Companion App for Qudelix 5K and 5K Plus** (v0.18.7 · Build 92). The launcher icon is labeled **YYEQ 5K**. Choose **Install…** or **Install update…** to open Android’s installer. Android may ask you to allow App Manager to request installs. Confirm the installation in Android and follow any Play Protect prompts. **Save verified APK** keeps an installer for later. Use **Launch app** to open a verified installed Companion or Phone EQ.
+In App Manager, choose **YYEQ 5K** (v0.19.0 · Build 93). Choose **Install** or **Install Update**, or **Update All** when two or more updates are waiting. Android may ask you to allow App Manager to install apps, and asks before the first install. It can skip that question for later updates. Follow any Play Protect prompts. If you use Shizuku, **Settings → Install with Shizuku** installs without Android’s question and usually without the Play Protect scan prompt. Play Protect still checks each app on your phone. This setting starts off. **Settings → Save APK Files** keeps verified installers in Downloads. **Open App** starts an installed app.
 
 App Manager checks each APK’s SHA-256 checksum, package ID, build number, and Yin Yang EQ Lab signature. These checks help protect you if someone uploads a tampered APK. We recommend updating only through App Manager, which also checks for its own updates. Direct downloads from GitHub skip App Manager’s checks.
 
-Choose **System Wide PEQ** in App Manager or download the YinYang Phone EQ APK directly for system-wide equalization of Android media and games. Start Shizuku with wireless debugging, then allow Phone EQ in Shizuku. To use a Companion fit in the separate Phone EQ app, select **YinYang Phone EQ** as the fit destination, pick Main EQ, Channel Match, or Paired EQ, and choose **Review in Phone EQ**. [Setup and Quve credits](android-playback/)
+Choose **YYEQ PhoneEQ** in App Manager or download its APK directly for system-wide equalization of Android media and games. Start Shizuku with wireless debugging, then allow Phone EQ in Shizuku. To use a Companion fit in the separate Phone EQ app, select **YYEQ PhoneEQ** as the fit destination, pick Main EQ, Channel Match, or Paired EQ, and choose **Review in Phone EQ**. [Setup and Quve credits](android-playback/)
 
 Companion offers five fitting methods, including All-Band Fit, which the website also uses. It checks for a compatible fitter update when you open Auto EQ online and can generate EQ offline with its bundled fitter. Your measurement and target stay on the device during fitting.
 

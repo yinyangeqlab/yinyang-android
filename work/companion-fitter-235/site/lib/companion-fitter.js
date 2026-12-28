@@ -1,8 +1,9 @@
-import {FIT_CANDIDATE_COUNT,WEB_FIT_CANDIDATE_COUNT,fitterLabel} from './fitter-settings';
+import {COMPANION_FIT_BANDS,FIT_METHODS,fitterLabel} from './fitter-settings';
 import {collectEqCandidates} from './eq-candidate-core';
 import {recommendCandidates,recommendDeviceFits,CLOSE_FIT_RMS_DB} from './eq-recommendation';
 import {createFitRunner} from './autoeq-runner';
 import {correction} from './autoeq-fit';
+import {headroomLimit,limitedTarget} from './headroom-mode';
 import {at,fitGrid,createEngine} from './peqdb-engine';
 import {response} from './autoeq';
 import {automaticChannelCorrection} from './channel-balance';
@@ -10,8 +11,10 @@ import {levelMatchedExportFit,peakBoost,weightAt} from './preference-finalize';
 import wasmFactory from 'production-wasm';
 import bytes from 'production-bytes';
 
+/* global WEBSITE_FITS */
+// The build sets WEBSITE_FITS. Version 2 makes the website's current All-Band Fit. Version 1 keeps the fits that installed apps already have.
 const rate=48000,flat=[[20,0],[20000,0]];
-const runner=createFitRunner(()=>createEngine(opts=>wasmFactory({...opts,locateFile:name=>new URL(name,'https://library.invalid/').href}),bytes));
+const runner=createFitRunner(()=>createEngine(opts=>wasmFactory({...opts,locateFile:name=>new URL(name,'https://library.invalid/').href}),bytes),...(WEBSITE_FITS?[{website:true}]:[]));
 function quantize(filters,plus){
   const out=[];
   for(const f of filters){
@@ -34,7 +37,10 @@ const gainOK=db=>Number.isFinite(db)&&Math.abs(db)<=24;
 const bandWeights=fitGrid.map(weightAt);
 export async function search({raw,target,match,plus,type,allBand=false},progress=()=>{}){
   const includeAllBand=allBand===true;
-  const fitCount=includeAllBand?WEB_FIT_CANDIDATE_COUNT:FIT_CANDIDATE_COUNT;
+  const fitCount=(FIT_METHODS.length+(includeAllBand?1:0))*COMPANION_FIT_BANDS.length;
+  let original,limit;
+  // Headroom mode, as on the website: fits get the whole target and are scored on the limited one.
+  if(WEBSITE_FITS){original=target;limit=headroomLimit(raw,[target]);if(limit!==null)target=limitedTarget(raw,target,limit);}
   const wanted=correction(raw,target,'export').map(p=>p[1]);
   const user=[], matches=[];
   const custom=match?.channelMatchMode==='custom' && match.channelMatchPreset;
@@ -55,8 +61,8 @@ export async function search({raw,target,match,plus,type,allBand=false},progress
   // Score each Main EQ like website Tuning: how closely its shape follows the target once the overall level is aligned.
   // Export gain sets the overall level, so a constant offset is not a fit error.
   const levelMatched=fit=>({...fit,rms:levelMatchedExportFit(raw,target,fit.filters).rms});
-  const siteFits=(await collectEqCandidates(async req=>(await runner(req)).results,raw,target,new AbortController().signal,
-    n=>progress('Main EQ '+n+' / '+fitCount),type,includeAllBand)).map(levelMatched);
+  const siteFits=(await collectEqCandidates(async req=>(await runner(req)).results,raw,WEBSITE_FITS?original:target,new AbortController().signal,
+    n=>progress('Main EQ '+n+' / '+fitCount),type,includeAllBand,undefined,FIT_METHODS,rate,COMPANION_FIT_BANDS)).map(levelMatched);
   const awards=recommendCandidates(siteFits,{raw,target}),general=recommendCandidates(siteFits);
   const lowerBoost=awards.lowerBoost?.reducedBoost?levelMatched(awards.lowerBoost):awards.lowerBoost;
   const variants=lowerBoost?.reducedBoost?[...siteFits,lowerBoost]:siteFits;
@@ -103,7 +109,7 @@ export async function search({raw,target,match,plus,type,allBand=false},progress
   ranked.sort((a,b)=>a.rms-b.rms || a.count-b.count);
   const {best,close}=recommendDeviceFits(ranked);
   return {windowDb:CLOSE_FIT_RMS_DB,choices:[ranked.indexOf(best),ranked.indexOf(close)],options,ranked,user:user.map(({index,filters,preamp,label})=>({index,filters,preamp,label})),
-    matches:matches.map(({left,right,lp,rp,label})=>({channels:[{filters:left,preamp:lp},{filters:right,preamp:rp}],label}))};
+    matches:matches.map(({left,right,lp,rp,label})=>({channels:[{filters:left,preamp:lp},{filters:right,preamp:rp}],label})),...(WEBSITE_FITS?{version:2,...(limit===null?{}:{limit,target})}:{})};
 
 }
 let candidates=[];

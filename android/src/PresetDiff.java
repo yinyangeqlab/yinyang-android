@@ -35,8 +35,13 @@ final class PresetDiff {
             if (before.pre(ch) != after.pre(ch))
                 changes.add(Peq.fmt("%sPreamp · %+.1f → %+.1f dB", side, before.pre(ch)/10.0, after.pre(ch)/10.0));
             for (int band = 0; band < 10; band++) {
-                String earlier = filter(before,ch,band);
-                String next = filter(after,ch,band);
+                String earlier = filter(before,ch,band,false);
+                String next = filter(after,ch,band,false);
+                // Two decimals would hide a smaller Q change, so show that one in full.
+                if (earlier.equals(next) && before.q(ch,band) != after.q(ch,band)) {
+                    earlier = filter(before,ch,band,true);
+                    next = filter(after,ch,band,true);
+                }
                 if (!earlier.equals(next))
                     changes.add(side+"Filter "+(band+1)+"\n"+earlier+" → "+next);
             }
@@ -45,10 +50,10 @@ final class PresetDiff {
                 : String.join("\n\n",changes);
     }
 
-    private static String filter(Peq eq, int ch, int band) {
+    private static String filter(Peq eq, int ch, int band, boolean exact) {
         int type = eq.type(ch,band);
         String label = type < Peq.TYPES.length ? Peq.TYPES[type] : "Type "+type;
-        return Peq.fmt("%s  %d Hz  %+.1f dB  Q %.4f",label,eq.hz(ch,band),eq.gain(ch,band)/10.0,
-                eq.q(ch,band)/1024.0);
+        return Peq.fmt("%s  %d Hz  %+.1f dB  Q %s",label,eq.hz(ch,band),eq.gain(ch,band)/10.0,
+                exact ? Peq.fmt("%.4f",eq.q(ch,band)/1024.0) : Peq.qText(eq.q(ch,band)));
     }
 }

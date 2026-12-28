@@ -6,7 +6,7 @@ import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 
-/** Firmware 1.0.3 exposes three separate slot masks, twenty slots per bank. */
+/** Firmware 1.0.3 and 1.0.4 expose three separate slot masks, twenty slots per bank. */
 final class PlusLibrary {
     static final String[] GROUPS = {"Main EQ · USR","Channel Match · SPK","30-band EQ"};
     static final int PAIR = 3;
@@ -119,8 +119,13 @@ final class PlusLibrary {
         } catch(IOException error) {
             try {
                 for(int i=1;i<ids.length;i+=2) {
-                    PlusUsbProtocol.set(link,packet,ids[i+1],before.get(ids[i+1]));
+                    int data=ids[i+1];
+                    byte[] working=before.get(data);
+                    PlusUsbProtocol.set(link,packet,data,working);
                     PlusUsbProtocol.set(link,packet,ids[i],before.get(ids[i]));
+                    // Selecting a slot loads its stored filters. Put back working edits that differed from them.
+                    if((before.get(ids[i])[3]&255)!=255 && !Arrays.equals(working,block(link,data,working.length)))
+                        PlusUsbProtocol.set(link,packet,data,working);
                 }
                 PlusUsbProtocol.set(link,packet,128,before.get(128));
                 Map<Integer,byte[]> restored=PlusUsbProtocol.read(link,ids);

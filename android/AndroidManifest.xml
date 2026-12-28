@@ -20,11 +20,11 @@
     </queries>
     <application android:name="com.yinyangeq.qudelixprobe.CompanionAccountSync" android:label="YYEQ 5K" android:icon="@mipmap/launcher" android:allowBackup="false"
         android:usesCleartextTraffic="false" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
-        <activity android:name=".TuningActivity" android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" android:exported="false" android:windowSoftInputMode="adjustResize"/>
-        <activity android:name=".LabActivity" android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" android:exported="false" android:windowSoftInputMode="adjustResize"/>
+        <activity android:name=".TuningActivity" android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode" android:exported="false" android:windowSoftInputMode="adjustResize"/>
+        <activity android:name=".LabActivity" android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode" android:exported="false" android:windowSoftInputMode="adjustResize"/>
         <activity android:name=".DeviceWorkbench" android:exported="false"/>
         <activity android:name=".ProbeActivity" android:exported="false"/>
-        <activity android:name=".PlusLab" android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" android:exported="false"/>
+        <activity android:name=".PlusLab" android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode" android:exported="false"/>
         <activity android:name=".PlusActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
         <activity android:name=".DevicePicker" android:exported="true">
             <intent-filter>

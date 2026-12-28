@@ -19,6 +19,9 @@ enum class FilterType(
     BP("BP", "BP (Band Pass)", false),
     AP("AP", "AP (All Pass)", false);
 
+    /** "LSC (Low Shelf)" as "Low Shelf". */
+    val spoken get() = if (this == PK) "Peak" else labelEn.substringAfter('(').substringBefore(')')
+
     companion object {
         fun fromApoToken(token: String): FilterType? {
             return when (token.trim().uppercase()) {
@@ -174,7 +177,9 @@ data class EqPreset(
     val updatedAtEpochMs: Long = System.currentTimeMillis(),
     val baseline: EqPresetBaseline? = null,
     val fit: PresetFit? = null,
-    val gain: PresetGain = PresetGain()
+    val gain: PresetGain = PresetGain(),
+    /** The account EQ this came from had a Channel Match that was not included. */
+    val matchLeftOut: Boolean = false
 ) {
     val isModifiedFromBaseline: Boolean
         get() = baseline != null && !matchesBaseline(baseline)
@@ -271,6 +276,7 @@ data class EqPreset(
         }
         if (fit != null) put("fit", fit.toJson())
         if (gain != PresetGain()) put("gain", gain.toJson())
+        if (matchLeftOut) put("matchLeftOut", true)
     }
 
     companion object {
@@ -302,7 +308,8 @@ data class EqPreset(
                 updatedAtEpochMs = obj.optLong("updatedAtEpochMs", System.currentTimeMillis()),
                 baseline = baseline,
                 fit = obj.optJSONObject("fit")?.let(PresetFit::fromJson),
-                gain = PresetGain.fromJson(obj.optJSONObject("gain"))
+                gain = PresetGain.fromJson(obj.optJSONObject("gain")),
+                matchLeftOut = obj.optBoolean("matchLeftOut", false)
             )
             return preset to hasSwapKey
         }

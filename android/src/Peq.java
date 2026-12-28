@@ -146,6 +146,14 @@ final class Peq {
     static String fmt(String format, Object... values) {
         return String.format(Locale.ROOT, format, values);
     }
+    /** Q for reading: at most two decimals. The stored value stays exact. */
+    static String qText(int raw) {
+        return fmt("%.2f", raw / 1024.0).replaceFirst("[.]?0+$", "");
+    }
+    /** The text to store for a Q field. An unchanged field gives the exact stored value back. */
+    static String qValue(String shown, int raw) {
+        return shown.equals(qText(raw)) ? fmt("%.8f", raw / 1024.0) : shown;
+    }
     String exportText() {
         require(parametric(), "This group is using GEQ. Select a PEQ preset first.");
         StringBuilder text = new StringBuilder("TYPE: PEQ\r\n");

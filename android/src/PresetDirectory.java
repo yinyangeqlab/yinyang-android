@@ -153,9 +153,16 @@ final class PresetDirectory {
         return reloaded;
     }
 
-    /** Move first copies and verifies the destination; the source is flattened only after that. */
+    interface Keeper { void keep(Peq saved) throws IOException; }
     static EqSnapshot organize(GaiaProbe.Connection link,EqSnapshot before,int group,int slot,int destination,
                                String expectedName,boolean remove) throws IOException {
+        return organize(link,before,group,slot,destination,expectedName,remove,null);
+    }
+
+    /** Move first copies and verifies the destination; the source is flattened only after that.
+        A keeper receives the saved filters before they are replaced with Flat. */
+    static EqSnapshot organize(GaiaProbe.Connection link,EqSnapshot before,int group,int slot,int destination,
+                               String expectedName,boolean remove,Keeper keeper) throws IOException {
         int start=PeqSession.selector(before,group);
         if(start>=42)throw new IOException("Save or reload the working EQ before managing device slots.");
         if(!named(before,group,slot) || !expectedName.equals(readName(link,group,slot))
@@ -167,6 +174,9 @@ final class PresetDirectory {
                 current=select(link,current,group,22+slot);
                 current=copyWorking(link,current,group,destination);
                 current=name(link,current,group,destination,expectedName);
+            }else if(keeper!=null){
+                current=select(link,current,group,22+slot);
+                keeper.keep(PeqSession.block(current,group));
             }
             current=select(link,current,group,0);
             current=copyWorking(link,current,group,slot);

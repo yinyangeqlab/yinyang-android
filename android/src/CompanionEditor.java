@@ -45,22 +45,16 @@ final class CompanionEditor {
     }
     static void stages(LinearLayout parent, int active, IntConsumer select) {
         Context c=parent.getContext();
-        LinearLayout tabs=new LinearLayout(c);
+        LinearLayout tabs=segments(c);
         String[] titles={"Main EQ","Channel Match","Paired EQ"};
         for(int i=0;i<titles.length;i++) {
             final int bank=i;
-            LinearLayout col=column(c);
-            Button button=CompanionActions.buttonForSize(c,"",false,()->{if(bank!=active)select.accept(bank);});
-            quiet(button);
-            button.setText(titles[i]);
-            button.setMinHeight(dp(c,48));
-            button.setSelected(i==active);
-            button.setTextColor(i==active?INK:MUTED);
-            button.setPadding(dp(c,3),0,dp(c,3),0);
-            col.addView(button,-1,-2);
-            View rule=new View(c);rule.setBackgroundColor(i==active?BLUE:LINE);
-            col.addView(rule,-1,dp(c,i==active?2:1));
-            tabs.addView(col,part());
+            Button button=CompanionActions.buttonForSize(c,titles[i],false,()->{if(bank!=active)select.accept(bank);});
+            markTab(button,i==active);
+            button.setPadding(dp(c,3),dp(c,4),dp(c,3),dp(c,4));
+            LinearLayout.LayoutParams cell=part();
+            cell.height=-1;
+            tabs.addView(button,cell);
         }
         parent.addView(tabs);
     }
@@ -69,15 +63,17 @@ final class CompanionEditor {
         private final Viewport scroll;
         private final View spacer;
         private final LinearLayout bar;
+        private final boolean follows;
         private int active=-1;
 
         StickyStages(FrameLayout pane,Viewport viewport,LinearLayout container) {
             scroll=viewport;
             Context c=container.getContext();
+            follows=!shortWindow(c);
             spacer=new View(c);
             container.addView(spacer,-1,0);
             bar=column(c);
-            bar.setPadding(dp(c,14),0,dp(c,14),0);
+            bar.setPadding(dp(c,12),dp(c,4),dp(c,12),dp(c,4));
             bar.setBackgroundColor(BG);
             bar.setVisibility(View.GONE);
             pane.addView(bar,new FrameLayout.LayoutParams(-1,-2,Gravity.TOP|Gravity.CENTER_HORIZONTAL));
@@ -119,7 +115,9 @@ final class CompanionEditor {
         }
 
         private void position(){
-            bar.setTranslationY(Math.max(0,spacer.getTop()-scroll.getScrollY()));
+            int place=spacer.getTop()-scroll.getScrollY();
+            // On a short window the tabs scroll away with the page instead of covering it.
+            bar.setTranslationY(follows?Math.max(0,place):place);
         }
     }
 
@@ -180,37 +178,30 @@ final class CompanionEditor {
         LinearLayout labels=new LinearLayout(c);
         parent.addView(labels);
         if(match){
-            labels.addView(text(c,"━ Left",13,left(c,null),true),part());
-            labels.addView(text(c,"━ Right",13,right(c),true),part());
+            labels.addView(curveKey(c,"Left",left(c,null),false),part());
+            labels.addView(curveKey(c,"Right",right(c),true),part());
         }else{
-            labels.addView(text(c,stage==ResponseTraces.Stage.PAIR || sources.stereo()?"━ L/R average"
-                    :sources.measured()?"━ Estimated":"━ Filter effect",13,BLUE,true),part());
-            if(sources.compareTarget())labels.addView(text(c,"━ Target",13,MUTED,true),part());
+            labels.addView(curveKey(c,stage==ResponseTraces.Stage.PAIR || sources.stereo()?"L/R average"
+                    :sources.measured()?"Estimated":"Filter effect",BLUE,false),part());
+            if(sources.compareTarget())labels.addView(curveKey(c,"Target",MUTED,true),part());
         }
         labels.addView(text(c,"dB",12,MUTED,false));
-        parent.addView(plot,-1,dp(c,124));
+        parent.addView(plot,-1,dp(c,168));
         return plot;
     }
     static Button bandAction(Context c,String label,boolean enabled,Runnable action){
         Button button=CompanionActions.buttonForSize(c,label,false,action);
         quiet(button);
-        button.setMinHeight(dp(c,48));
         button.setMinimumWidth(dp(c,61));
         button.setPadding(dp(c,8),dp(c,4),dp(c,8),dp(c,4));
         button.setTextSize(13);
-        button.setBackground(new android.graphics.drawable.InsetDrawable(surface(c,BG,LINE,6),
+        button.setBackground(new android.graphics.drawable.InsetDrawable(surface(c,BG,LINE,12),
                 dp(c,4),dp(c,6),dp(c,4),dp(c,6)));
         button.setEnabled(enabled);
         return button;
     }
     static Button historyAction(Context c,String label,boolean clockwise,boolean enabled,Runnable action){
-        Button button=bandAction(c,label,enabled,action);
-        Drawable arrow=new HistoryArrow(button,clockwise);
-        arrow.setBounds(0,0,dp(c,13),dp(c,13));
-        button.setCompoundDrawablesRelative(arrow,null,null,null);
-        button.setCompoundDrawablePadding(dp(c,4));
-        button.setPadding(dp(c,7),dp(c,4),dp(c,7),dp(c,4));
-        return button;
+        return bandAction(c,label,enabled,action);
     }
     static void bandHeading(LinearLayout parent,String title,String count,Button undo,Button redo,
                             boolean canReload,Runnable reload,boolean canClear,Runnable clear){
@@ -244,40 +235,6 @@ final class CompanionEditor {
             parent.addView(actions,-1,-2);
         }
         actions.addView(reloadButton); actions.addView(clearButton);
-    }
-
-    private static final class HistoryArrow extends Drawable {
-        private final Button button;
-        private final boolean clockwise;
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Path head = new Path();
-
-        HistoryArrow(Button button, boolean clockwise) {
-            this.button = button;
-            this.clockwise = clockwise;
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(1.55f);
-            paint.setStrokeCap(Paint.Cap.ROUND);
-            paint.setStrokeJoin(Paint.Join.ROUND);
-            head.moveTo(4, 1.6f);
-            head.lineTo(4, 5);
-            head.lineTo(7.4f, 5);
-        }
-
-        @Override public void draw(Canvas canvas) {
-            canvas.save();
-            canvas.translate(getBounds().left, getBounds().top);
-            canvas.scale(getBounds().width() / 16f, getBounds().height() / 16f);
-            if (clockwise) canvas.scale(-1, 1, 8, 8);
-            paint.setColor(button.getCurrentTextColor());
-            canvas.drawArc(3, 3, 13, 13, 217, 290, false, paint);
-            canvas.drawPath(head, paint);
-            canvas.restore();
-        }
-
-        @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); }
-        @Override public void setColorFilter(ColorFilter filter) { paint.setColorFilter(filter); }
-        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
     }
 
     static Button presetActions(LinearLayout parent, boolean open, boolean canLoad, Runnable load,
@@ -318,7 +275,9 @@ final class CompanionEditor {
         button.setContentDescription("Rename active EQ");
         button.setMinHeight(dp(c,48));
         row.addView(button);
-        parent.addView(row);
+        LinearLayout.LayoutParams place=new LinearLayout.LayoutParams(-1,-2);
+        place.bottomMargin=dp(c,6);
+        parent.addView(row,place);
     }
 
     static void eqPower(LinearLayout parent,int enabled,int available,boolean ready,IntConsumer toggle) {
@@ -362,7 +321,7 @@ final class CompanionEditor {
         load.setEnabled(ready);
         row.addView(load,part());
         Button more=CompanionActions.buttonForSize(c,"⋮",false,manage);
-        quiet(more);
+        bare(more);
         more.setContentDescription("Manage "+label);
         more.setEnabled(ready);
         row.addView(more,dp(c,48),-2);
@@ -388,9 +347,15 @@ final class CompanionEditor {
     static void files(LinearLayout parent, boolean allowImport, boolean allowExport, Runnable read, Runnable write) {
         Context c=parent.getContext();
         LinearLayout files=new LinearLayout(c);
-        files.addView(iconButton(c,"Import",IMPORT,allowImport,read),part());
-        files.addView(iconButton(c,"Export",EXPORT,allowExport,write),part());
-        parent.addView(files);
+        Button in=CompanionActions.buttonForSize(c,"Import",false,read), out=CompanionActions.buttonForSize(c,"Export",false,write);
+        in.setEnabled(allowImport);out.setEnabled(allowExport);
+        files.addView(in,part());
+        LinearLayout.LayoutParams second=part();
+        second.setMarginStart(dp(c,6));
+        files.addView(out,second);
+        LinearLayout.LayoutParams place=new LinearLayout.LayoutParams(-1,-2);
+        place.topMargin=dp(c,6);place.bottomMargin=dp(c,8);
+        parent.addView(files,place);
     }
     interface Matches {
         int slots(int ear);
@@ -402,9 +367,9 @@ final class CompanionEditor {
         void paired(MatchRow row,int slot);
     }
     static int left(Context c,SharedPreferences prefs) {
-        return AppearanceActivity.theme(c)==2 ? 0xffab2636 : 0xffff8186;
+        return MONO ? INK : AppearanceActivity.light(c) ? 0xffa42f4c : 0xfff56d78;
     }
-    static int right(Context c) {return AppearanceActivity.theme(c)==2 ? 0xff147548 : 0xff76d69b;}
+    static int right(Context c) {return MONO ? INK : AppearanceActivity.light(c) ? 0xff145f9d : 0xff8db4f0;}
     static boolean visibleEar(SharedPreferences prefs,int ear){
         int view=prefs.getInt("matchColumnView",1);
         return view==1 || (view==0?0:1)==ear;
@@ -413,9 +378,9 @@ final class CompanionEditor {
         Context c=body.getContext();
         body.addView(text(c,usage,13,MUTED,false));
         String[] sides={"Left","Right"};
-        String[] views={"Left CM","Both","Right CM"};
+        String[] views={"Left","Both","Right"};
         int view=prefs.getInt("matchColumnView",1);
-        LinearLayout selector=new LinearLayout(c);body.addView(selector);
+        LinearLayout selector=segments(c);body.addView(selector);
         for(int i=0;i<3;i++){
             final int choice=i;
             Button option=CompanionActions.buttonForSize(c,views[i],false,()->{

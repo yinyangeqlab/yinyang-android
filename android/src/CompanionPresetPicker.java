@@ -42,16 +42,24 @@ final class CompanionPresetPicker {
         body.addView(current,-1,-2);
         LabStyle.divider(context,body);
 
-        LinearLayout tabs=pair(body);
+        LinearLayout tabs=LabStyle.segments(context);
+        LinearLayout.LayoutParams place=new LinearLayout.LayoutParams(-1,-2);
+        place.topMargin=place.bottomMargin=dp(context,8);
+        body.addView(tabs,place);
         Button local=side(tabs,"On this phone",phone,()->tab.accept(true));
         Button hardware=side(tabs,"On "+device,!phone,()->tab.accept(false));
-        local.setSelected(phone);
-        hardware.setSelected(!phone);
+        LabStyle.markTab(local,phone);
+        LabStyle.markTab(hardware,!phone);
 
         EditText filter=new EditText(context);
         filter.setSingleLine(true);
         filter.setTextSize(16);
         filter.setHint("Search presets");
+        filter.setTextColor(LabStyle.INK);
+        filter.setHintTextColor(LabStyle.HINT);
+        filter.setBackground(LabStyle.surface(context,LabStyle.PANEL,CompanionActions.fieldEdge(),10));
+        filter.setPadding(dp(context,14),0,dp(context,14),0);
+        filter.setMinHeight(dp(context,48));
         filter.setImeOptions(EditorInfo.IME_ACTION_DONE);
         filter.setText(query);
         body.addView(filter,-1,-2);
@@ -78,10 +86,12 @@ final class CompanionPresetPicker {
         Context context=list.getContext();
         LinearLayout line=pair(list);
         Button name=side(line,subtitle.isEmpty()?title:title+"\n"+subtitle,false,select);
+        LabStyle.bare(name);
         name.setGravity(android.view.Gravity.START|android.view.Gravity.CENTER_VERTICAL);
         name.setEnabled(enabled);
         if(manage!=null) {
             Button menu=CompanionActions.buttonForSize(context,"⋮",false,manage);
+            LabStyle.bare(menu);
             menu.setContentDescription("Manage "+title);
             menu.setEnabled(enabled);
             line.addView(menu,dp(context,48),dp(context,48));
@@ -113,8 +123,9 @@ final class CompanionPresetPicker {
     }
 
     static int comparisonColor(Context context,int side){
-        boolean light=AppearanceActivity.theme(context)==2;
-        return side==0?(light?0xffa22a3a:0xffffa6ae):(light?0xff245a9a:0xffa9caff);
+        if(LabStyle.MONO)return LabStyle.INK;
+        boolean light=AppearanceActivity.light(context);
+        return side==0?(light?0xffa42f4c:0xfff56d78):(light?0xff145f9d:0xff8db4f0);
     }
 
     static void hear(LinearLayout parent,int playing,boolean enabled,java.util.function.IntConsumer click) {
@@ -124,14 +135,7 @@ final class CompanionPresetPicker {
             boolean active=playing==side;
             Button control=side(row,(active?"Playing ":"Hear ")+(side==0?"A":"B"),active,()->click.accept(side));
             control.setMinHeight(dp(parent.getContext(),72));
-            int tone=side==0?0xffffa6ae:0xffa9caff;
-            int fill=side==0?(active?0xff402737:0xff2b1e27):(active?0xff253955:0xff1c2a3d);
-            android.graphics.drawable.StateListDrawable states=new android.graphics.drawable.StateListDrawable();
-            states.addState(new int[]{android.R.attr.state_focused},LabStyle.box(row.getContext(),fill,0xffffffff,12));
-            states.addState(new int[]{android.R.attr.state_pressed},LabStyle.box(row.getContext(),fill,0xffffffff,12));
-            states.addState(new int[]{},LabStyle.box(row.getContext(),fill,active?tone:0xff667482,12));
-            control.setBackground(states);
-            control.setTextColor(active || enabled?tone:0xffb3b9c2);
+            if(active)LabStyle.tab(control,true);
             control.setEnabled(enabled && !active);
         }
     }

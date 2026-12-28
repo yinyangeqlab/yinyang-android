@@ -11,8 +11,12 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
+import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RippleDrawable
 import android.graphics.drawable.StateListDrawable
 import android.media.AudioDeviceInfo
@@ -27,7 +31,9 @@ import android.provider.Settings
 import android.text.Editable
 import android.text.InputFilter
 import android.text.InputType
+import android.text.SpannableStringBuilder
 import android.text.TextWatcher
+import android.text.style.ForegroundColorSpan
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -50,6 +56,7 @@ import android.window.OnBackInvokedDispatcher
 import com.superglobalpeq.app.dsp.EqualizerApoParser
 import com.superglobalpeq.app.dsp.PlaybackGain
 import com.superglobalpeq.app.model.EqPreset
+import com.superglobalpeq.app.model.PeqBand
 import com.yinyangeq.qudelixprobe.ReportClient
 import rikka.shizuku.Shizuku
 import java.io.IOException
@@ -77,7 +84,6 @@ class PlaybackActivity : Activity() {
     private val expireAccountCode = Runnable { if (!account.busy) account.check(force = true) }
     private lateinit var home: ScrollView
     private lateinit var libraryPanel: FrameLayout
-    private lateinit var masthead: View
     private lateinit var homeButton: Button
     private lateinit var libraryButton: Button
     private lateinit var companionButton: Button
@@ -85,7 +91,6 @@ class PlaybackActivity : Activity() {
     private lateinit var presetList: ListView
     private lateinit var libraryEmpty: TextView
     private lateinit var kindButton: Button
-    private lateinit var backupButton: Button
     private lateinit var query: EditText
     private lateinit var reviewName: EditText
     private lateinit var presetSources: LinearLayout
@@ -98,12 +103,11 @@ class PlaybackActivity : Activity() {
     private lateinit var presetHeading: TextView
     private lateinit var presetName: TextView
     private lateinit var presetHint: TextView
-    private lateinit var fitDetails: TextView
-    private lateinit var gainDetails: TextView
+    private lateinit var graph: EqCurveView
+    private lateinit var graphKey: TextView
+    private lateinit var facts: LinearLayout
     private var renderedGainPreset: EqPreset? = null
     private var renderedGainMode: PresetPlaybackMode? = null
-    private lateinit var filters: LinearLayout
-    private lateinit var filterCounts: List<TextView>
     private lateinit var filterDetails: TextView
     private lateinit var toggleFilters: Button
     private lateinit var playbackModes: LinearLayout
@@ -115,14 +119,21 @@ class PlaybackActivity : Activity() {
     private lateinit var cancelReview: Button
     private lateinit var saveStatus: TextView
     private lateinit var importNote: TextView
+    private lateinit var restoreRow: LinearLayout
+    private lateinit var listenRow: LinearLayout
+    private lateinit var eqButton: Button
+    private lateinit var flatButton: Button
+    private lateinit var outputNote: TextView
     private lateinit var footer: LinearLayout
     private lateinit var playbackStatus: TextView
     private lateinit var playback: Button
     private lateinit var stop: Button
+    private lateinit var reviewStop: Button
+    private val short by lazy { resources.configuration.screenHeightDp < 500 }
     private var bugDialog: AlertDialog? = null
-    private var restoreOffer: AlertDialog? = null
+    private var settingsDialog: AlertDialog? = null
     private var deletePresetDialog: AlertDialog? = null
-    private var themeIndex = 0
+    private var themeIndex = PhoneAppearance.SYSTEM
     private var setup: Setup? = null
     private var selected: EqPreset? = null
     private var saved = emptyList<EqPreset>()
@@ -130,6 +141,7 @@ class PlaybackActivity : Activity() {
     private var reviewParent = Screen.HOME
     private var kind: PresetKind? = null
     private var companionReturn = false
+    private val accountSummaries = mutableMapOf<AccountEqs.Entry, String>()
     private var keyboardVisible = false
     private var backRegistered = false
     private var playingPresetId: String? = null
@@ -162,11 +174,11 @@ class PlaybackActivity : Activity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        val savedTheme = getPreferences(MODE_PRIVATE).getInt("theme", 0)
-        themeIndex = if (savedTheme in PhoneAppearance.names.indices) savedTheme else 0
-        if (themeIndex == 2) setTheme(android.R.style.Theme_Material_Light_NoActionBar)
+        themeIndex = PhoneAppearance.saved(getPreferences(MODE_PRIVATE), this)
+        appearance = PhoneAppearance.of(themeIndex, resources.configuration)
+        setTheme(appearance.style)
         super.onCreate(savedInstanceState)
-        appearance = PhoneAppearance.at(themeIndex)
+        PlaybackService.noteInterruption(this)
         library = PresetLibrary(getPreferences(MODE_PRIVATE))
         selected = library.selected()
         saved = library.load()
@@ -180,7 +192,7 @@ class PlaybackActivity : Activity() {
         showFilters = savedInstanceState?.getBoolean("showFilters") ?: false
         importMessage = savedInstanceState?.getString("importMessage").orEmpty()
         pendingExport = savedInstanceState?.getString("pendingExport")
-        val modeName = savedInstanceState?.getString("pairedMode")
+        val modeName = savedInstanceState?.getString("pairedMode") ?: getPreferences(MODE_PRIVATE).getString("pairedMode", null)
         pairedMode = PresetPlaybackMode.entries.firstOrNull { it.name == modeName }
             ?: PlaybackService.status.takeIf { it.activePresetId == selected?.id }?.activeMode
             ?: PresetPlaybackMode.BOTH
@@ -196,7 +208,6 @@ class PlaybackActivity : Activity() {
         presetList.setSelectionFromTop(savedInstanceState?.getInt("listPosition") ?: 0,
             savedInstanceState?.getInt("listOffset") ?: 0)
         if (savedInstanceState?.getBoolean("bugReportOpen") == true) showBugReport()
-        offerLibraryRestore()
     }
 
     override fun onSaveInstanceState(out: Bundle) {
@@ -222,7 +233,7 @@ class PlaybackActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.action == Intent.ACTION_SEND) {
-            restoreOffer?.dismiss()
+            settingsDialog?.dismiss()
             deletePresetDialog?.dismiss()
         }
         receive(intent)
@@ -252,11 +263,16 @@ class PlaybackActivity : Activity() {
         account.check()
     }
 
+    private fun keepMode(mode: PresetPlaybackMode) {
+        pairedMode = mode
+        getPreferences(MODE_PRIVATE).edit().putString("pairedMode", mode.name).apply()
+    }
+
     private fun reloadLibrary() {
         val latestSelection = library.selected()
         val latestLibrary = library.load()
         if (latestSelection != selected || latestLibrary != saved) {
-            if (latestSelection?.id != selected?.id) pairedMode = PresetPlaybackMode.BOTH
+            if (latestSelection?.id != selected?.id) keepMode(PresetPlaybackMode.BOTH)
             selected = latestSelection
             saved = latestLibrary
             updateLibrary()
@@ -274,7 +290,7 @@ class PlaybackActivity : Activity() {
 
     override fun onDestroy() {
         accountDialog?.dismiss()
-        restoreOffer?.dismiss()
+        settingsDialog?.dismiss()
         bugDialog?.dismiss()
         deletePresetDialog?.dismiss()
         Shizuku.removeRequestPermissionResultListener(permissionListener)
@@ -301,256 +317,225 @@ class PlaybackActivity : Activity() {
         }
         val header = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPaddingRelative(dp(16), dp(4), dp(16), dp(4))
+            setPaddingRelative(dp(16), dp(4), dp(8), dp(4))
         }
-        val width = resources.configuration.screenWidthDp
-        if (width >= 400) {
-            header.addView(ImageView(this).apply {
-                setImageResource(R.drawable.brand_header)
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }, dp(52), dp(36))
+        // A phone on its side has little height, so the sections share the top row and the controls share the bottom one.
+        homeButton = segment("Home", action = ::openHome)
+        libraryButton = segment("Library") { navigate(Screen.LIBRARY) }
+        companionButton = navButton("Back to YYEQ 5K") { finish() }
+        val navItems = LinearLayout(this).apply {
+            isBaselineAligned = false
+            addView(segments(homeButton, libraryButton), LinearLayout.LayoutParams(0, -2, 1.5f))
+            addView(companionButton, LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = dp(8) })
         }
-        header.addView(column().apply {
-            setPaddingRelative(dp(if (width >= 400) 10 else 0), 0, dp(8), 0)
-            addView(label("YinYang Phone EQ", 21, appearance.ink, true).apply {
-                isAccessibilityHeading = true
-            }, -1, -2)
-            addView(label("v${appPackage.versionName} · Build ${appPackage.longVersionCode}",
-                13, appearance.muted), -1, -2)
-        }, LinearLayout.LayoutParams(0, -2, 1f))
-        header.addView(button("Report a bug", action = ::showBugReport).apply {
-            maxWidth = dp(170)
-            setPaddingRelative(dp(10), dp(8), dp(10), dp(8))
-            setButtonIcon(R.drawable.ic_bug)
-        }, -2, -2)
-        masthead = header
+        if (!short) header.addView(ImageView(this).apply {
+            setImageResource(R.drawable.brand_header)
+            if (appearance.mono) colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) })
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, dp(46), dp(32))
+        if (short) header.addView(navItems, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
+        else header.addView(label("YYEQ PhoneEQ", 18, appearance.ink, true).apply { isAccessibilityHeading = true },
+            LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(12) })
+        header.addView(button("", action = ::showSettings).apply {
+            contentDescription = "Settings"
+            tooltipText = "Settings"
+            setPaddingRelative(dp(12), dp(12), dp(12), dp(12))
+            foreground = getDrawable(R.drawable.ic_settings)?.mutate()?.apply { setTint(appearance.ink) }
+            foregroundGravity = Gravity.CENTER
+        }, dp(48), dp(48))
         root.addView(header, -1, -2)
         root.addView(divider())
 
-        val navigation = FrameLayout(this)
-        val navItems = LinearLayout(this).apply {
-            isBaselineAligned = false
-            setPaddingRelative(dp(16), dp(8), dp(16), dp(8))
-            homeButton = navButton("Home", action = ::openHome)
-            libraryButton = navButton("Library") { navigate(Screen.LIBRARY) }
-            companionButton = navButton("Back to YYEQ5K") { finish() }
-            addView(homeButton, LinearLayout.LayoutParams(0, -1, 1f))
-            addView(libraryButton, LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = dp(6) })
-            addView(companionButton, LinearLayout.LayoutParams(0, -1, 1.55f).apply { marginStart = dp(6) })
-            addView(button(if (width >= 480) "Theme" else "", action = ::chooseTheme).apply {
-                contentDescription = "Theme"
-                tooltipText = "Theme"
-                setButtonIcon(R.drawable.ic_theme)
-            }, LinearLayout.LayoutParams(if (width >= 480) -2 else dp(48), -1).apply { marginStart = dp(8) })
+        if (!short) {
+            val navigation = FrameLayout(this)
+            navItems.setPaddingRelative(dp(16), dp(8), dp(16), dp(8))
+            navigation.addView(navItems, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER_HORIZONTAL))
+            limitWidth(navigation, navItems)
+            root.addView(navigation, -1, -2)
         }
-        navigation.addView(navItems, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER_HORIZONTAL))
-        limitWidth(navigation, navItems)
-        root.addView(navigation, -1, -2)
 
         val body = FrameLayout(this)
         root.addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
         home = ScrollView(this).apply { clipToPadding = false }
         body.addView(home, -1, -1)
-        val content = column().apply { setPaddingRelative(dp(16), dp(18), dp(16), dp(22)) }
+        val content = column().apply { setPaddingRelative(dp(16), dp(16), dp(16), dp(24)) }
         home.addView(content, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER_HORIZONTAL))
         limitWidth(home, content)
+        content.addView(buildSetup(), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(16) })
+        content.addView(buildPresets(), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(16) })
         presetSources = LinearLayout(this).apply {
             isBaselineAligned = false
-            addView(button("Create EQ", prominent = true, action = ::openGenerator),
-                LinearLayout.LayoutParams(0, -1, 1f))
-            addView(button("Import preset TXT", action = ::openTextFile),
+            addView(button("Create EQ", action = ::openGenerator), LinearLayout.LayoutParams(0, -1, 1f))
+            addView(button("Import TXT", action = ::openTextFile),
                 LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = dp(8) })
         }
-        content.addView(presetSources, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) })
-        content.addView(buildSetup(), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) })
-        content.addView(buildPresets(), -1, -2)
+        content.addView(presetSources, -1, -2)
+        restoreRow = LinearLayout(this).apply {
+            isBaselineAligned = false
+            gravity = Gravity.CENTER_VERTICAL
+            addView(label("Had PhoneEQ before?", 14, appearance.muted), LinearLayout.LayoutParams(0, -2, 1f))
+            addView(button("Restore Library", action = ::chooseLibraryBackup), -2, -2)
+        }
+        content.addView(restoreRow, spaced(16))
         importNote = label("", 14, appearance.warning).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
-        content.addView(importNote, spaced(14))
-        content.addView(label(
-            "Phone EQ uses the Quve audio engine by nanbeimerco to apply system-wide EQ to media and games on this phone.",
-            14, appearance.muted
-        ), spaced(18))
-        content.addView(button("View Quve source") {
-            openLink("https://github.com/nanbeimerco/Quve/tree/v1.0.2")
-        }, spaced(8, -2))
+        content.addView(importNote, spaced(16))
         libraryPanel = buildLibrary()
         body.addView(libraryPanel, -1, -1)
 
         val bottom = FrameLayout(this)
-        footer = column().apply { setPaddingRelative(dp(16), dp(10), dp(16), dp(12)) }
-        bottom.addView(footer, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER_HORIZONTAL))
-        limitWidth(bottom, footer)
+        footer = column()
         footer.addView(divider())
-        playbackStatus = label("", 14, appearance.muted).apply {
+        val words = column()
+        val controls = column()
+        footer.addView(LinearLayout(this).apply {
+            orientation = if (short) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPaddingRelative(dp(16), dp(if (short) 0 else 8), dp(16), dp(if (short) 8 else 12))
+            addView(words, if (short) LinearLayout.LayoutParams(0, -2, 1f).apply { topMargin = dp(8); marginEnd = dp(16) }
+                else LinearLayout.LayoutParams(-1, -2))
+            addView(controls, if (short) LinearLayout.LayoutParams(0, -2, 1f) else LinearLayout.LayoutParams(-1, -2))
+        }, -1, -2)
+        bottom.addView(footer, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER_HORIZONTAL))
+        if (!short) limitWidth(bottom, footer)
+        playbackStatus = label("", 16, appearance.ink, true).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
-        footer.addView(playbackStatus, spaced(9))
+        words.addView(playbackStatus)
         saveStatus = label("", 14, appearance.ink).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
-        footer.addView(saveStatus, spaced(8))
-        cancelReview = navButton("Cancel review") { navigate(reviewParent) }
-        saveReview = navButton("Save & select", prominent = true, action = ::acceptPreset)
+        words.addView(saveStatus)
+        cancelReview = navButton("Cancel") { navigate(reviewParent) }
+        saveReview = navButton("Save & Select", prominent = true, action = ::acceptPreset)
         reviewActions = LinearLayout(this).apply {
             isBaselineAligned = false
             addView(cancelReview, LinearLayout.LayoutParams(0, -1, 1f))
             addView(saveReview, LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = dp(8) })
+            reviewStop = stopButton()
+            addView(reviewStop, LinearLayout.LayoutParams(-2, -1).apply { marginStart = dp(8) })
         }
-        footer.addView(reviewActions, spaced(8))
-        stop = button("Stop phone EQ", prominent = true) {
-            startService(Intent(this, PlaybackService::class.java).setAction(PlaybackService.STOP))
+        controls.addView(reviewActions, spaced(8))
+        outputNote = label("", 14, appearance.muted)
+        words.addView(outputNote, spaced(4))
+        eqButton = segment("EQ") { listen(PlaybackService.EQ) }
+        flatButton = segment("Flat") { listen(PlaybackService.FLAT) }
+        stop = stopButton()
+        listenRow = LinearLayout(this).apply {
+            isBaselineAligned = false
+            gravity = Gravity.CENTER_VERTICAL
+            addView(segments(eqButton, flatButton), LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
+            addView(stop, LinearLayout.LayoutParams(-2, -1))
         }
-        playback = button("Start phone EQ", prominent = true, action = ::startPlayback)
-        footer.addView(stop, spaced(8))
-        footer.addView(playback, spaced(8))
+        controls.addView(listenRow, spaced(8))
+        playback = button("Start PhoneEQ", prominent = true, action = ::startPlayback)
+        controls.addView(playback, spaced(8))
         root.addView(bottom, -1, -2)
         setContentView(root)
         window.setDecorFitsSystemWindows(false)
         window.statusBarColor = appearance.background
         window.navigationBarColor = appearance.background
-        root.post { root.windowInsetsController?.setSystemBarsAppearance(if (themeIndex == 2) bars else 0, bars) }
+        root.post { root.windowInsetsController?.setSystemBarsAppearance(if (appearance.light) bars else 0, bars) }
         root.requestApplyInsets()
     }
 
     private fun buildSetup(): LinearLayout = panel().apply {
-        addView(label("Set up Shizuku", 25, appearance.ink, true).apply { isAccessibilityHeading = true })
-        setupHeading = label("", 17, appearance.accent, true).apply {
+        setupHeading = label("", 18, appearance.ink, true).apply {
+            isAccessibilityHeading = true
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
-        addView(setupHeading, spaced(14))
-        setupHint = label("", 15, appearance.muted)
-        addView(setupHint, spaced(5))
+        addView(setupHeading)
+        setupHint = label("", 14, appearance.muted)
+        addView(setupHint, spaced(4))
         setupAction = button("Open Shizuku", prominent = true, action = ::openShizuku)
-        addView(setupAction, spaced(14))
+        addView(setupAction, spaced(16))
         installLinks = column().apply {
-            addView(button("Shizuku on Google Play", prominent = true) {
+            addView(button("Get Shizuku on Google Play", prominent = true) {
                 openLink("https://play.google.com/store/apps/details?id=moe.shizuku.privileged.api")
             }, -1, -2)
-            addView(button("Shizuku on GitHub") {
+            addView(button("Get Shizuku on GitHub") {
                 openLink("https://github.com/RikkaApps/Shizuku/releases")
             }, spaced(8))
         }
-        addView(installLinks, spaced(14))
-        addView(button("Shizuku setup guide") { openLink("https://shizuku.rikka.app/guide/setup/") }, spaced(8))
+        addView(installLinks, spaced(16))
+        addView(button("Setup Guide") { openLink("https://shizuku.rikka.app/guide/setup/") }, spaced(8))
     }.also { setupPanel = it }
 
     private fun buildPresets(): LinearLayout = column().apply {
-        presetHeading = label("Playback", 25, appearance.ink, true).apply { isAccessibilityHeading = true }
-        addView(presetHeading, -1, -2)
+        presetHeading = label("Review EQ", 24, appearance.ink, true).apply { isAccessibilityHeading = true }
+        addView(presetHeading, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
         addView(panel().apply {
-            presetName = label("", 20, appearance.ink, true)
+            presetName = label("", 18, appearance.ink, true).apply { isAccessibilityHeading = true }
             addView(presetName, -1, -2)
             reviewForm = column().apply {
-                reviewName = textInput("Preset name", 100, EditorInfo.IME_ACTION_DONE).apply {
+                reviewName = textInput("Name", 100, EditorInfo.IME_ACTION_DONE).apply {
                     id = View.generateViewId()
                 }
-                addView(label("Preset name", 14, appearance.muted).apply { labelFor = reviewName.id })
-                addView(reviewName, spaced(5))
+                addView(label("Name", 14, appearance.muted).apply { labelFor = reviewName.id })
+                addView(reviewName, spaced(4))
             }
             addView(reviewForm, -1, -2)
-            presetHint = label("", 15, appearance.muted)
-            addView(presetHint, spaced(6))
-            fitDetails = label("", 14, appearance.muted)
-            addView(fitDetails, spaced(10))
+            presetHint = label("", 14, appearance.muted)
+            addView(presetHint, spaced(4))
+            graph = EqCurveView(this@PlaybackActivity, appearance)
+            addView(graph, spaced(12))
+            graphKey = label("", 12, appearance.muted).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
+            addView(graphKey, spaced(4))
+            // With large text the longest choice gets its own row.
+            val narrow = resources.configuration.run { screenWidthDp < 360 || fontScale >= 1.3f }
+            modeButtons = PresetPlaybackMode.entries.associateWith { mode -> segment(mode.short) { chooseMode(mode) } }
+            playbackModes = segments(*modeButtons.values.toTypedArray(), stacked = narrow)
+            addView(playbackModes, spaced(12))
+            facts = column()
             renderedGainPreset = null
-            gainDetails = label("", 14, appearance.ink)
-            addView(gainDetails, spaced(10))
-            filters = LinearLayout(this@PlaybackActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                setBaselineAligned(false)
-            }
-            filterCounts = listOf("Main", "Left", "Right").map { name ->
-                val unit = column()
-                val count = label("", 24, appearance.ink, true)
-                unit.addView(count, -1, -2)
-                unit.addView(label(name, 14, appearance.muted), -1, -2)
-                filters.addView(unit, LinearLayout.LayoutParams(0, -2, 1f))
-                count
-            }
-            addView(filters, spaced(15))
-            playbackModes = column().apply {
-                addView(label("Playback mode", 14, appearance.muted))
-                val configuration = resources.configuration
-                val stackCombinedMode = configuration.screenWidthDp < 360 || configuration.fontScale >= 1.3f
-                val modeRow = LinearLayout(this@PlaybackActivity).apply { isBaselineAligned = false }
-                addView(modeRow, spaced(6))
-                modeButtons = PresetPlaybackMode.entries.associateWith { mode ->
-                    val control = navButton(mode.label) {
-                        pairedMode = mode
-                        refresh()
-                    }
-                    if (stackCombinedMode && mode == PresetPlaybackMode.BOTH) {
-                        addView(control, spaced(6))
-                    } else {
-                        val weight = when (mode) {
-                            PresetPlaybackMode.MAIN -> 1f
-                            PresetPlaybackMode.CHANNEL -> 1.15f
-                            PresetPlaybackMode.BOTH -> 1.65f
-                        }
-                        modeRow.addView(control, LinearLayout.LayoutParams(0, -1, weight).apply {
-                            if (mode != PresetPlaybackMode.MAIN) marginStart = dp(6)
-                        })
-                    }
-                    control
-                }
-            }
-            addView(playbackModes, spaced(16))
-            toggleFilters = button("Show filters") {
+            addView(facts, spaced(8))
+            toggleFilters = button("Show Filters") {
                 showFilters = !showFilters
                 refresh()
             }
             addView(toggleFilters, spaced(12))
             filterDetails = label("", 14, appearance.ink)
-            addView(filterDetails, spaced(10))
+            addView(filterDetails, spaced(8))
             exportActions = LinearLayout(this@PlaybackActivity).apply {
                 isBaselineAligned = false
-                addView(navButton("Copy filters") {
-                    selected?.let { copyToClipboard("Phone EQ filters", PresetInput.export(it)) }
+                addView(navButton("Copy Filters") {
+                    selected?.let { copyToClipboard("PhoneEQ filters", PresetInput.export(it)) }
                 }, LinearLayout.LayoutParams(0, -1, 1f))
                 addView(navButton("Export TXT", action = ::exportPreset),
                     LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = dp(8) })
             }
             addView(exportActions, spaced(8))
-        }, spaced(12))
+        }, -1, -2)
     }.also { presetPanel = it }
 
     private fun buildLibrary(): FrameLayout = FrameLayout(this).apply {
         val content = column().apply {
-            setPaddingRelative(dp(16), dp(8), dp(16), dp(10))
+            setPaddingRelative(dp(16), dp(16), dp(16), dp(8))
             val config = resources.configuration
-            val scrollTools = config.screenHeightDp < 500 || config.fontScale >= 1.5f
+            val scrollTools = short || config.fontScale >= 1.5f
             accountButton = button("Account EQs", action = ::showAccountEqs)
             if (scrollTools) addView(accountButton)
             val controls = column().apply {
                 if (!scrollTools)
-                    addView(label("Preset library", 25, appearance.ink, true).apply { isAccessibilityHeading = true })
+                    addView(label("Library", 24, appearance.ink, true).apply { isAccessibilityHeading = true })
                 query = textInput("Search presets", 100, EditorInfo.IME_ACTION_SEARCH)
                 query.addTextChangedListener(object : TextWatcher {
                     override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
                     override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = updateLibrary(resetScroll = !scrollTools)
                     override fun afterTextChanged(s: Editable?) = Unit
                 })
-                addView(query, spaced(10))
+                addView(query, spaced(8))
                 val tools = LinearLayout(this@PlaybackActivity).apply {
                     isBaselineAligned = false
-                    kindButton = button("All presets", action = ::chooseKind)
+                    kindButton = button("All Presets", action = ::chooseKind)
                     addView(kindButton, LinearLayout.LayoutParams(0, -1, 1f))
-                    addView(button("Create EQ", prominent = true, action = ::openGenerator),
+                    addView(button("Create EQ", action = ::openGenerator),
                         LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = dp(8) })
                     addView(button("Import TXT", action = ::openTextFile),
                         LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = dp(8) })
                 }
                 addView(tools, spaced(8))
-                val backupTools = LinearLayout(this@PlaybackActivity).apply {
-                    isBaselineAligned = false
-                    backupButton = button("Back up library", action = ::chooseLibraryBackupDestination)
-                    addView(backupButton, LinearLayout.LayoutParams(0, -1, 1f))
-                    addView(button("Restore library", action = ::chooseLibraryBackup),
-                        LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = dp(8) })
-                }
-                addView(backupTools, spaced(8))
                 if (!scrollTools) addView(accountButton, spaced(8))
             }
             if (!scrollTools) addView(controls)
@@ -563,12 +548,13 @@ class PlaybackActivity : Activity() {
                 dividerHeight = dp(1)
             }
             results.addView(presetList, -1, -1)
-            libraryEmpty = label("", 15, appearance.muted).apply {
+            libraryEmpty = label("", 16, appearance.muted).apply {
                 setPaddingRelative(0, dp(16), 0, dp(16))
                 accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             }
             if (scrollTools) {
-                presetList.addHeaderView(libraryEmpty, null, false)
+                // A hidden list header keeps its height, so the message sits in a frame that shrinks with it.
+                presetList.addHeaderView(FrameLayout(this@PlaybackActivity).apply { addView(libraryEmpty) }, null, false)
                 while (controls.childCount > 0) {
                     val tool = controls.getChildAt(0)
                     val margin = (tool.layoutParams as LinearLayout.LayoutParams).topMargin
@@ -590,8 +576,7 @@ class PlaybackActivity : Activity() {
 
     private fun showAccountEqs() {
         val content = column().apply {
-            setBackgroundColor(appearance.background)
-            setPaddingRelative(dp(20), dp(12), dp(20), dp(16))
+            setPaddingRelative(dp(24), dp(4), dp(24), dp(8))
         }
         val scroll = ScrollView(this).apply { addView(content) }
         accountContent = content
@@ -599,6 +584,7 @@ class PlaybackActivity : Activity() {
             .setView(scroll).setNegativeButton("Close", null).create().also { dialog ->
                 dialog.setOnDismissListener { accountContent = null; accountDialog = null }
                 dialog.show()
+                dialog.dressed()
             }
         drawAccountEqs()
     }
@@ -614,17 +600,13 @@ class PlaybackActivity : Activity() {
         val content = accountContent ?: return
         content.removeAllViews()
         fun copy(text: String) {
-            content.addView(label(text, 15, appearance.ink), spaced(8))
+            content.addView(label(text, 16, appearance.ink), spaced(8))
         }
         fun action(text: String, perform: () -> Unit) {
             content.addView(button(text, action = perform), spaced(8))
         }
-        if (account.busy) {
-            copy("Checking account EQs…")
-            return
-        }
-        copy(when (account.state) {
-            AccountEqs.State.UNLINKED -> "Link your Sync account to read saved website EQs and their channel matches. PhoneEQ keeps a copy for offline use. Presets you save on this phone stay after disconnecting."
+        copy(if (account.busy) "Checking account EQs…" else when (account.state) {
+            AccountEqs.State.UNLINKED -> "Link your Sync account to read saved website EQs and their Channel Match. PhoneEQ keeps a copy for offline use. Presets you save on this phone stay after disconnecting."
             AccountEqs.State.WAITING -> "Waiting for approval. Compare this code in your browser within 10 minutes."
             AccountEqs.State.LINKED -> if (account.entries.isEmpty()) "No EQs are saved to your Sync account yet."
                 else "Choose an EQ to review and save a phone preset."
@@ -636,35 +618,47 @@ class PlaybackActivity : Activity() {
             AccountEqs.State.CANCELLED -> "Approval was cancelled. Do not approve the old code. Get a new code to link your account."
             AccountEqs.State.WRONG_APP -> "The website did not grant PhoneEQ access. Try again when PhoneEQ linking is available."
         })
-        if (account.disconnectUnconfirmed) copy("The old link may still be active on the website. Remove it under Linked phones.")
-        if (approval != null) {
+        if (!account.busy && account.disconnectUnconfirmed) copy("The old link may still be active on the website. Remove it under Linked Phones.")
+        if (!account.busy && approval != null) {
             content.addView(label(approval.code, 24, appearance.ink, true), spaced(8))
-            action("Open approval in browser") { openAccountApproval(approval, false) }
-            action("Share approval link") { openAccountApproval(approval, true) }
+            action("Open Approval in Browser") { openAccountApproval(approval, false) }
+            action("Share Approval Link") { openAccountApproval(approval, true) }
         }
-        if (account.hasLink || approval != null || account.state == AccountEqs.State.ERROR)
-            action("Check again") { account.check(force = true) }
+        if (!account.busy && (account.hasLink || approval != null || account.state == AccountEqs.State.ERROR))
+            action("Check Again") { account.check(force = true) }
         for (entry in account.entries) {
             val text = entry.text
             if (text == null) {
                 copy("${entry.name} · EQ unavailable")
             } else {
-                action(entry.name) {
+                action("${entry.name}\n${accountSummary(entry, text)}") {
                     accountDialog?.dismiss()
-                    stagePreset { PresetInput.parse(text, entry.name) }
+                    stagePreset(entry.matchOmitted) { PresetInput.parse(text, entry.name) }
                 }
-                if (entry.matchOmitted) copy("Channel match unavailable for ${entry.name}.")
             }
         }
+        if (account.busy) return
         if (account.hasLink) action("Disconnect", account::disconnect)
-        else if (approval != null) action("Cancel request", account::cancelRequest)
+        else if (approval != null) action("Cancel Request", account::cancelRequest)
         if (!account.hasLink || account.state == AccountEqs.State.PAUSED) {
             action(when {
-                account.hasLink -> "Link again"
-                approval != null || account.state == AccountEqs.State.EXPIRED -> "Get a new code"
-                else -> "Link account"
+                account.hasLink -> "Link Again"
+                approval != null || account.state == AccountEqs.State.EXPIRED -> "Get a New Code"
+                else -> "Link Account"
             }) { account.startLink() }
         }
+    }
+
+    /** What the listener can compare with the website before opening the EQ. */
+    private fun accountSummary(entry: AccountEqs.Entry, text: String): String = accountSummaries.getOrPut(entry) {
+        val preset = runCatching { PresetInput.parse(text, entry.name).preset }.getOrNull() ?: return@getOrPut "Cannot be read"
+        val match = when {
+            entry.matchOmitted -> "Channel Match left out"
+            PresetKind.of(preset) == PresetKind.MAIN -> "no Channel Match"
+            else -> "with Channel Match"
+        }
+        if (PresetKind.of(preset) == PresetKind.CHANNEL) "Channel Match only"
+        else "Preamp ${PresetText.setting(preset.commonPreampDb)}, $match"
     }
 
     private fun openAccountApproval(approval: AccountEqs.Approval, share: Boolean) {
@@ -681,7 +675,7 @@ class PlaybackActivity : Activity() {
 
     private fun selectPreset(id: String) {
         val preset = library.select(id) ?: return
-        if (selected?.id != preset.id) pairedMode = PresetPlaybackMode.BOTH
+        if (selected?.id != preset.id) keepMode(PresetPlaybackMode.BOTH)
         selected = preset
         showFilters = false
         updateLibrary()
@@ -693,7 +687,7 @@ class PlaybackActivity : Activity() {
         val message = buildString {
             append("Delete “${preset.name}” from your library?")
             if (PlaybackService.status.activePresetId == preset.id) {
-                append("\n\nPhone EQ will keep playing until you stop it.")
+                append("\n\nIt keeps playing until you stop PhoneEQ.")
             }
         }
         deletePresetDialog = AlertDialog.Builder(this)
@@ -715,7 +709,7 @@ class PlaybackActivity : Activity() {
                 }
             }
             .setOnDismissListener { deletePresetDialog = null }
-            .show()
+            .show().dressed()
     }
 
     private inner class PresetRows : BaseAdapter() {
@@ -732,7 +726,7 @@ class PlaybackActivity : Activity() {
                 isBaselineAligned = false
                 setPaddingRelative(0, dp(4), dp(4), dp(4))
                 val title = column().apply {
-                    setPaddingRelative(dp(10), dp(8), dp(10), dp(8))
+                    setPaddingRelative(dp(12), dp(8), dp(12), dp(8))
                     minimumHeight = dp(48)
                     isFocusable = true
                     isScreenReaderFocusable = true
@@ -748,11 +742,11 @@ class PlaybackActivity : Activity() {
             val preset = getItem(position)
             val isSelected = preset.id == selected?.id
             val state = when (preset.id) {
-                playingPresetId -> " • Playing"
-                selected?.id -> " • Selected"
+                playingPresetId -> if (PlaybackService.status.flat) " · Flat" else " · Playing"
+                selected?.id -> " · Selected"
                 else -> ""
             }
-            row.setBackgroundColor(if (isSelected) appearance.active else android.graphics.Color.TRANSPARENT)
+            row.background = if (isSelected) box(appearance.active, appearance.control, CONTROL) else null
             row.isActivated = isSelected
             val title = row.getChildAt(0) as LinearLayout
             (title.getChildAt(0) as TextView).text = preset.name
@@ -760,7 +754,8 @@ class PlaybackActivity : Activity() {
                 val target = preset.fit?.target?.takeIf { it.isNotBlank() }
                 listOfNotNull(target, savedAtFormat.format(Date(preset.updatedAtEpochMs))).joinToString(" · ")
             } else ""
-            val summary = listOf(PresetKind.of(preset).label + state, savedDetails)
+            val match = if (preset.matchLeftOut) "Channel Match left out" else ""
+            val summary = listOf(PresetKind.of(preset).label + state, match, savedDetails)
                 .filter(String::isNotEmpty).joinToString("\n")
             (title.getChildAt(1) as TextView).text = summary
             title.setOnClickListener { selectPreset(preset.id) }
@@ -782,10 +777,10 @@ class PlaybackActivity : Activity() {
         minHeight = dp(48)
         setPaddingRelative(dp(12), dp(8), dp(12), dp(8))
         setTextColor(appearance.ink)
-        setHintTextColor(appearance.muted)
+        setHintTextColor(appearance.hint)
         background = StateListDrawable().apply {
-            addState(intArrayOf(android.R.attr.state_focused), box(appearance.panel, appearance.accent, 10, 2))
-            addState(intArrayOf(), box(appearance.panel, appearance.line, 10))
+            addState(intArrayOf(android.R.attr.state_focused), box(appearance.panel, appearance.accent, CONTROL, 2))
+            addState(intArrayOf(), box(appearance.panel, appearance.field, CONTROL))
         }
         setOnEditorActionListener { _, id, _ ->
             if (id == action) hideKeyboard()
@@ -795,12 +790,12 @@ class PlaybackActivity : Activity() {
 
     private fun chooseKind() {
         val kinds = listOf<PresetKind?>(null) + PresetKind.entries
-        AlertDialog.Builder(this).setTitle("Filter presets")
-            .setSingleChoiceItems(kinds.map { it?.label ?: "All presets" }.toTypedArray(), kinds.indexOf(kind)) { dialog, index ->
+        AlertDialog.Builder(this).setTitle("Filter Presets")
+            .setSingleChoiceItems(kinds.map { it?.label ?: "All Presets" }.toTypedArray(), kinds.indexOf(kind)) { dialog, index ->
                 kind = kinds[index]
                 updateLibrary(resetScroll = true)
                 dialog.dismiss()
-            }.setNegativeButton("Cancel", null).show()
+            }.setNegativeButton("Cancel", null).show().dressed()
     }
 
     private fun updateLibrary(resetScroll: Boolean = false) {
@@ -816,10 +811,9 @@ class PlaybackActivity : Activity() {
                 fields.any { it.contains(term, ignoreCase = true) }
             }
         }
-        kindButton.update(chosen?.label ?: "All presets")
-        backupButton.isEnabled = saved.isNotEmpty()
+        kindButton.update(chosen?.label ?: "All Presets")
         kindButton.contentDescription = "Filter presets, ${kindButton.text}"
-        libraryEmpty.update(if (saved.isEmpty()) "Create an EQ, import a TXT file or open a fit from YYEQ5K to save a preset."
+        libraryEmpty.update(if (saved.isEmpty()) "Create an EQ, import a TXT file or open a fit from YYEQ 5K to save a preset."
             else "No matching presets.")
         if (presetList.emptyView == null) libraryEmpty.visible(rows.items.isEmpty())
         rows.notifyDataSetChanged()
@@ -872,7 +866,7 @@ class PlaybackActivity : Activity() {
 
     private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     private fun panel() = column().apply {
-        background = box(appearance.panel, appearance.line, 14)
+        background = box(appearance.panel, appearance.line, PANEL)
         setPaddingRelative(dp(16), dp(16), dp(16), dp(16))
     }
 
@@ -898,38 +892,64 @@ class PlaybackActivity : Activity() {
         text = value
         textSize = size.toFloat()
         setTextColor(color)
-        if (bold) setTypeface(typeface, Typeface.BOLD)
+        if (bold) typeface = MEDIUM
     }
 
     private fun button(value: String, prominent: Boolean = false, action: () -> Unit) = Button(this).apply {
         text = value
-        textSize = 15f
+        textSize = 14f
+        typeface = MEDIUM
         isAllCaps = false
         minHeight = dp(48)
         minimumWidth = dp(48)
-        setPaddingRelative(dp(14), dp(8), dp(14), dp(8))
-        val color = if (prominent) appearance.accent else appearance.panel
-        background = RippleDrawable(ColorStateList.valueOf(0x30799c9c), StateListDrawable().apply {
-            addState(intArrayOf(-android.R.attr.state_enabled), box(appearance.active, appearance.line, 10))
-            addState(intArrayOf(android.R.attr.state_focused), box(color, appearance.ink, 10, 2))
-            addState(intArrayOf(android.R.attr.state_selected), box(appearance.active, appearance.accent, 10))
-            addState(intArrayOf(), box(color, if (prominent) color else appearance.line, 10))
+        setPaddingRelative(dp(16), dp(8), dp(16), dp(8))
+        stateListAnimator = null
+        val color = if (prominent) appearance.main else appearance.panel
+        background = RippleDrawable(ColorStateList.valueOf(appearance.ink and 0xffffff or 0x30000000), StateListDrawable().apply {
+            addState(intArrayOf(-android.R.attr.state_enabled), box(appearance.active, appearance.line, CONTROL))
+            addState(intArrayOf(android.R.attr.state_focused), focused(color, if (prominent) appearance.mainInk else appearance.ink, CONTROL))
+            addState(intArrayOf(), box(color, if (prominent) color else appearance.control, CONTROL))
         }, null)
         setTextColor(ColorStateList(
             arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
-            intArrayOf(appearance.muted, if (prominent) appearance.background else appearance.ink)
+            intArrayOf(appearance.hint, if (prominent) appearance.mainInk else appearance.ink)
         ))
         setOnClickListener { action() }
     }
 
-    private fun navButton(value: String, prominent: Boolean = false, action: () -> Unit) =
-        button(value, prominent, action).apply { setPaddingRelative(dp(6), dp(8), dp(6), dp(8)) }
-
-    private fun Button.setButtonIcon(resource: Int) {
-        val icon = getDrawable(resource)?.mutate()?.apply { setTint(appearance.ink) }
-        compoundDrawablePadding = dp(6)
-        setCompoundDrawablesRelativeWithIntrinsicBounds(icon, null, null, null)
+    /** The website's section switch: one quiet row, with the chosen section as a solid pill. */
+    private fun segments(vararg choices: Button, stacked: Boolean = false) = column().apply {
+        // Two rows cannot be fully round without cutting into the choices.
+        background = box(appearance.panel, appearance.control, if (stacked) SHEET else ROUND)
+        setPaddingRelative(dp(4), dp(4), dp(4), dp(4))
+        val row = LinearLayout(this@PlaybackActivity).apply { isBaselineAligned = false }
+        addView(row, -1, -2)
+        choices.forEachIndexed { index, choice ->
+            if (stacked && index == choices.lastIndex) addView(choice, spaced(4))
+            else row.addView(choice, LinearLayout.LayoutParams(0, -1, 1f))
+        }
     }
+
+    private fun segment(value: String, action: () -> Unit) = button(value, action = action).apply {
+        setPaddingRelative(dp(8), dp(8), dp(8), dp(8))
+        background = RippleDrawable(ColorStateList.valueOf(appearance.ink and 0xffffff or 0x30000000), StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_selected, android.R.attr.state_focused),
+                focused(appearance.main, appearance.mainInk, ROUND))
+            addState(intArrayOf(android.R.attr.state_selected), box(appearance.main, appearance.main, ROUND))
+            addState(intArrayOf(android.R.attr.state_focused), focused(appearance.panel, appearance.ink, ROUND))
+            addState(intArrayOf(), box(0, 0, ROUND))
+        }, box(appearance.main, appearance.main, ROUND))
+        setTextColor(ColorStateList(arrayOf(intArrayOf(android.R.attr.state_selected), intArrayOf()),
+            intArrayOf(appearance.mainInk, appearance.muted)))
+    }
+
+    /** A ring inside the button, so keyboard focus shows on light and dark fills alike. */
+    private fun focused(fill: Int, ring: Int, radius: Int) = LayerDrawable(arrayOf(
+        box(fill, if (fill == appearance.panel) appearance.control else fill, radius),
+        InsetDrawable(box(0, ring, radius - 4, 2), dp(4))))
+
+    private fun navButton(value: String, prominent: Boolean = false, action: () -> Unit) =
+        button(value, prominent, action).apply { setPaddingRelative(dp(8), dp(8), dp(8), dp(8)) }
 
     private fun box(fill: Int, stroke: Int, radius: Int, width: Int = 1) = GradientDrawable().apply {
         setColor(fill)
@@ -939,15 +959,43 @@ class PlaybackActivity : Activity() {
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density + .5f).toInt()
 
-    private fun chooseTheme() {
-        AlertDialog.Builder(this).setTitle("Theme")
-            .setSingleChoiceItems(PhoneAppearance.names, themeIndex) { dialog, index ->
+    private fun showSettings() {
+        val content = column().apply { setPaddingRelative(dp(24), dp(8), dp(24), dp(8)) }
+        fun action(text: String, enabled: Boolean = true, perform: () -> Unit) {
+            content.addView(button(text) { settingsDialog?.dismiss(); perform() }.apply { isEnabled = enabled }, spaced(8))
+        }
+        action("Theme: ${PhoneAppearance.name(themeIndex)}") { chooseTheme() }
+        action("Back Up Library", saved.isNotEmpty(), ::chooseLibraryBackupDestination)
+        action("Restore Library", perform = ::chooseLibraryBackup)
+        action("Report a Bug", perform = ::showBugReport)
+        action("Quve Source") { openLink("https://github.com/nanbeimerco/Quve/tree/v1.0.2") }
+        content.addView(label("PhoneEQ ${appPackage.versionName}, build ${appPackage.longVersionCode}. " +
+            "It uses the Quve audio engine by nanbeimerco.", 14, appearance.muted), spaced(16))
+        settingsDialog = AlertDialog.Builder(this).setTitle("Settings").setView(ScrollView(this).apply { addView(content) })
+            .setNegativeButton("Close", null).show().dressed().also { it.setOnDismissListener { settingsDialog = null } }
+    }
+
+    private fun chooseTheme(title: String = "Theme", choices: List<Pair<Int, String>> = PhoneAppearance.choices) {
+        val dialog = AlertDialog.Builder(this).setTitle(title)
+            .setSingleChoiceItems(choices.map { it.second }.toTypedArray(), choices.indexOfFirst { it.first == themeIndex }) { dialog, index ->
                 dialog.dismiss()
-                if (index != themeIndex) {
-                    getPreferences(MODE_PRIVATE).edit().putInt("theme", index).apply()
+                val chosen = choices[index].first
+                if (chosen != themeIndex) {
+                    PhoneAppearance.save(getPreferences(MODE_PRIVATE), chosen)
                     recreate()
                 }
-            }.setNegativeButton("Cancel", null).show()
+            }.setNegativeButton("Close", null)
+        if (choices === PhoneAppearance.choices)
+            dialog.setNeutralButton("More Themes") { _, _ -> chooseTheme("More Themes", PhoneAppearance.moreChoices) }
+        dialog.show().dressed()
+    }
+
+    /** Gives a system dialog the app's surface and plain button labels. */
+    private fun AlertDialog.dressed() = apply {
+        window?.setBackgroundDrawable(InsetDrawable(box(appearance.raised, appearance.line, SHEET), dp(16)))
+        for (which in listOf(AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_NEUTRAL)) {
+            getButton(which)?.apply { isAllCaps = false; textSize = 14f; setTextColor(appearance.ink) }
+        }
     }
 
     private fun openLink(url: String) {
@@ -970,7 +1018,7 @@ class PlaybackActivity : Activity() {
         val outputs = getSystemService(AudioManager::class.java)
             .getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { outputName(it.type) }.distinct().sorted()
         val report = buildString {
-            appendLine("YinYang Phone EQ ${app.versionName} (build ${app.longVersionCode})")
+            appendLine("PhoneEQ ${app.versionName} (build ${app.longVersionCode})")
             appendLine("${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
             appendLine("Android build ${Build.DISPLAY}")
             appendLine("Android security patch ${Build.VERSION.SECURITY_PATCH}")
@@ -982,14 +1030,14 @@ class PlaybackActivity : Activity() {
             append(PlaybackService.lastStartup(this@PlaybackActivity) ?: "No playback startup recorded yet.")
         }
         val dialog = AlertDialog.Builder(this)
-            .setTitle("Report a bug")
+            .setTitle("Report a Bug")
             .setMessage("Copy these details and share them with the person helping you.\n\n$report")
             .setNegativeButton("Close", null)
-            .setPositiveButton("Copy details") { _, _ ->
-                copyToClipboard("Phone EQ diagnostics", report)
+            .setPositiveButton("Copy Details") { _, _ ->
+                copyToClipboard("PhoneEQ diagnostics", report)
             }
         if (ReportClient.available(this)) {
-            dialog.setNeutralButton("Review report") { _, _ ->
+            dialog.setNeutralButton("Review Report") { _, _ ->
                 val data = ReportClient.deviceDiagnostics()
                 val status = PlaybackService.status
                 ReportClient.field(data, "shizuku", shizukuStatus)
@@ -1006,7 +1054,7 @@ class PlaybackActivity : Activity() {
                 ReportClient.show(this, "phone-eq", data)
             }
         }
-        bugDialog = dialog.show().also { it.setOnDismissListener { bugDialog = null } }
+        bugDialog = dialog.show().dressed().also { it.setOnDismissListener { bugDialog = null } }
     }
 
     private fun startupEvents(trace: String?): String =
@@ -1053,10 +1101,13 @@ class PlaybackActivity : Activity() {
     }
 
     private fun openShizuku() {
-        if (shizukuSetup() == Setup.UNAUTHORIZED && !Shizuku.shouldShowRequestPermissionRationale()) {
-            Shizuku.requestPermission(SHIZUKU_REQUEST)
-            return
-        }
+        // Shizuku can stop between the check and the request.
+        val asked = runCatching {
+            val ask = shizukuSetup() == Setup.UNAUTHORIZED && !Shizuku.shouldShowRequestPermissionRationale()
+            if (ask) Shizuku.requestPermission(SHIZUKU_REQUEST)
+            ask
+        }.getOrDefault(false)
+        if (asked) return
         val launcher = packageManager.getLaunchIntentForPackage(SHIZUKU_PACKAGE)
         if (launcher != null) startActivity(launcher) else openLink("https://shizuku.rikka.app/guide/setup/")
     }
@@ -1067,23 +1118,24 @@ class PlaybackActivity : Activity() {
         val manualGrant = next == Setup.UNAUTHORIZED &&
             runCatching { Shizuku.shouldShowRequestPermissionRationale() }.getOrDefault(false)
         setupHeading.text = when (next) {
-            Setup.MISSING -> "Shizuku is missing"
-            Setup.STOPPED -> "Shizuku is stopped"
-            Setup.UNAUTHORIZED -> "Approval needed"
-            Setup.UNSUPPORTED -> "Start with Android debugging"
+            Setup.MISSING -> "Install Shizuku"
+            Setup.STOPPED -> "Start Shizuku"
+            Setup.UNAUTHORIZED -> "Allow PhoneEQ"
+            Setup.UNSUPPORTED -> "Restart Shizuku with Wireless Debugging"
             Setup.READY -> ""
         }
         setupHint.text = when (next) {
-            Setup.MISSING -> "Install Shizuku, then start it using Wireless debugging."
-            Setup.STOPPED, Setup.UNSUPPORTED -> "Open Shizuku and start it using Wireless debugging. Return here when it is running."
+            Setup.MISSING -> "Step 1 of 3. PhoneEQ changes the sound of other apps through Shizuku, a free app. You can create and save EQs without it."
+            Setup.STOPPED -> "Step 2 of 3. In Shizuku, start it with Wireless debugging, then come back. Android stops it when the phone restarts."
+            Setup.UNSUPPORTED -> "Step 2 of 3. Shizuku is running with root access. PhoneEQ needs it started with Wireless debugging."
             Setup.UNAUTHORIZED -> if (manualGrant)
-                "In Shizuku, open Authorized applications and allow YinYang Phone EQ."
-                else "Choose “Allow all the time” in the Shizuku prompt. EQ starts when you tap Start phone EQ."
+                "Step 3 of 3. In Shizuku, open Authorized applications and turn on YYEQ PhoneEQ."
+                else "Step 3 of 3. Choose “Allow all the time” when Shizuku asks. Your sound stays the same until you tap Start PhoneEQ."
             Setup.READY -> ""
         }
         installLinks.visible(next == Setup.MISSING)
         setupAction.visible(next != Setup.MISSING)
-        setupAction.text = if (next == Setup.UNAUTHORIZED && !manualGrant) "Grant Phone EQ access" else "Open Shizuku"
+        setupAction.text = if (next == Setup.UNAUTHORIZED && !manualGrant) "Allow Access" else "Open Shizuku"
     }
 
     private fun refresh() {
@@ -1094,7 +1146,6 @@ class PlaybackActivity : Activity() {
         val ready = next == Setup.READY
         val reviewing = screen == Screen.REVIEW
         val browsing = screen == Screen.LIBRARY
-        masthead.visible(!browsing || resources.configuration.screenHeightDp >= 500)
         val preset = if (reviewing) incoming else selected
         home.visible(!browsing)
         libraryPanel.visible(browsing)
@@ -1105,6 +1156,7 @@ class PlaybackActivity : Activity() {
         presetPanel.visible(!browsing && (reviewing || ready || preset != null))
         if (justAuthorized && screen == Screen.HOME) home.post { home.scrollTo(0, 0) }
         presetSources.visible(!reviewing)
+        restoreRow.visible(!reviewing && saved.isEmpty())
         if (backRegistered != (screen != Screen.HOME)) {
             backRegistered = screen != Screen.HOME
             if (backRegistered) onBackInvokedDispatcher.registerOnBackInvokedCallback(
@@ -1115,43 +1167,46 @@ class PlaybackActivity : Activity() {
             playingPresetId = state.activePresetId
             rows.notifyDataSetChanged()
         }
-        presetHeading.update(if (reviewing) "Review preset" else "Playback")
+        presetHeading.visible(reviewing)
         presetName.visible(!reviewing)
         reviewForm.visible(reviewing)
         presetName.update(preset?.let { PresetInput.title(it.name) } ?: "No preset selected")
+        val matchLeftOut = preset?.matchLeftOut == true
+        val warn = matchLeftOut || reviewing && skippedLines > 0
+        presetHint.setTextColor(if (warn && reviewing) appearance.warning else appearance.muted)
         presetHint.update(when {
-            reviewing && skippedLines > 0 -> "${skippedLines} unsupported lines were skipped. Check the filters before saving."
-            reviewing -> preset?.let { PresetKind.of(it).label }.orEmpty()
-            preset == null -> "Choose a preset from Library, create an EQ or import a TXT file."
-            else -> "${PresetKind.of(preset).label} • Selected preset"
+            warn -> listOfNotNull(
+                "${PresetKind.of(preset!!).label} · saved on this phone".takeIf { !reviewing },
+                (if (reviewing) "This account EQ has a Channel Match that is not included here. You are saving the Main EQ only."
+                else "The account EQ had a Channel Match. It was left out, so you hear the Main EQ only.").takeIf { matchLeftOut },
+                "$skippedLines unsupported lines were left out. Check the filters before saving.".takeIf { reviewing && skippedLines > 1 },
+                "1 unsupported line was left out. Check the filters before saving.".takeIf { reviewing && skippedLines == 1 },
+            ).joinToString("\n")
+            preset == null -> "Choose one from Library, create an EQ or import a TXT file."
+            reviewing -> "${PresetKind.of(preset).label} · not saved yet"
+            else -> "${PresetKind.of(preset).label} · saved on this phone"
         })
-        val details = preset?.fit?.let {
-            listOf("Headphone / IEM" to it.device, "Ear tips" to it.tips, "Tip size" to it.size,
-                "Target" to it.target, "Fitter" to it.fitter)
-                .filter { (_, value) -> value.isNotEmpty() }
-                .joinToString("\n") { (label, value) -> "$label · $value" }
-        }.orEmpty()
-        fitDetails.update(details)
-        fitDetails.visible(details.isNotEmpty())
-        gainDetails.visible(preset != null)
+        graph.visible(preset != null)
+        graphKey.visible(preset != null)
+        facts.visible(preset != null)
         if (preset != null) {
             val mode = PresetPlaybackMode.forPreset(preset, if (reviewing) PresetPlaybackMode.BOTH else pairedMode)
             if (renderedGainPreset !== preset || renderedGainMode != mode) {
-                gainDetails.update(describeGain(preset, mode))
+                graph.show(mode.config(preset).preset)
+                graphKey.text = if (graph.separateEars) earKey() else "Both ears · dB change"
+                showFacts(preset, mode)
                 renderedGainPreset = preset
                 renderedGainMode = mode
             }
         }
-        filters.visible(preset != null)
         playbackModes.visible(!reviewing && preset != null && PresetKind.of(preset) == PresetKind.PAIRED)
         modeButtons.forEach { (mode, control) -> control.isSelected = mode == pairedMode }
         exportActions.visible(!reviewing && preset != null)
         toggleFilters.visible(preset != null)
-        toggleFilters.update(if (showFilters) "Hide filters" else "Show filters")
+        val count = preset?.run { commonBands.size + leftBands.size + rightBands.size } ?: 0
+        toggleFilters.update(if (showFilters) "Hide Filters" else if (count == 1) "Show 1 Filter" else "Show $count Filters")
         filterDetails.visible(showFilters && preset != null)
         if (preset != null) {
-            val counts = listOf(preset.commonBands.size, preset.leftBands.size, preset.rightBands.size)
-            filterCounts.forEachIndexed { index, label -> label.update(counts[index].toString()) }
             if (showFilters && renderedDetails !== preset) {
                 filterDetails.text = describeFilters(preset)
                 renderedDetails = preset
@@ -1162,17 +1217,17 @@ class PlaybackActivity : Activity() {
         refreshFooter(state, ready)
     }
 
-    private fun refreshFooter(state: PlaybackService.Companion.Status, ready: Boolean) {
+    private fun refreshFooter(state: PlaybackStatus, ready: Boolean) {
         val reviewing = screen == Screen.REVIEW
         val homeScreen = screen == Screen.HOME
-        footer.visible(!keyboardVisible && (reviewing || state.busy || state.running || ready && homeScreen))
+        footer.visible(!keyboardVisible && (reviewing || state.busy || state.running || homeScreen && (ready || state.explains)))
         reviewActions.visible(reviewing)
         saveStatus.visible(reviewing && saveError.isNotEmpty())
         saveStatus.update(saveError)
         saveReview.isEnabled = !savingPreset
-        saveReview.update(if (savingPreset) "Saving…" else "Save & select")
+        saveReview.update(if (savingPreset) "Saving…" else "Save & Select")
         cancelReview.isEnabled = !savingPreset
-        playbackStatus.visible(ready && homeScreen || state.busy || state.running)
+        playbackStatus.visible(homeScreen && (ready || state.explains) || state.busy || state.running)
         playbackStatus.update(state.message)
         val mode = selected?.let { PresetPlaybackMode.forPreset(it, pairedMode) }
         val samePreset = state.activePresetId == selected?.id
@@ -1180,48 +1235,99 @@ class PlaybackActivity : Activity() {
             (!state.running || !samePreset || state.activeMode != mode))
         playback.isEnabled = selected != null && ready && !state.busy && !reviewing
         playback.update(when {
-            !PlaybackService.notificationsEnabled(this) -> "Enable playback notifications"
-            state.running && samePreset -> "Apply playback mode"
-            state.running -> "Apply selected preset"
-            else -> "Start phone EQ"
+            !PlaybackService.notificationsEnabled(this) -> "Allow Playback Notifications"
+            state.running && samePreset -> "Play ${mode?.label}"
+            state.running -> "Switch to This EQ"
+            else -> "Start PhoneEQ"
         })
-        stop.visible(state.running || state.busy)
+        // Stop has to be within reach wherever the sound can be heard, also while reviewing another EQ.
+        // A short window has one row for them.
+        val audible = state.running || state.busy
+        listenRow.visible(audible && !(reviewing && short))
+        reviewStop.visible(audible && short)
+        (eqButton.parent.parent as View).visible(state.running)
+        eqButton.isSelected = !state.flat
+        flatButton.isSelected = state.flat
+        eqButton.isEnabled = !state.busy
+        flatButton.isEnabled = !state.busy
+        val route = PlaybackService.lastOutputType
+        outputNote.visible(state.running && !reviewing)
+        outputNote.update("Media and games on " + if (route < 0) "this phone" else outputName(route))
     }
 
-    private fun describeGain(preset: EqPreset, mode: PresetPlaybackMode): String = buildString {
+    private fun stopButton() = button("Stop") { listen(PlaybackService.STOP) }.apply { contentDescription = "Stop PhoneEQ" }
+
+    private fun listen(action: String) {
+        startService(Intent(this, PlaybackService::class.java).setAction(action))
+    }
+
+    /** A section is heard as soon as it is chosen. During Flat, Flat goes on at the loudness of the new section. */
+    private fun chooseMode(mode: PresetPlaybackMode) {
+        keepMode(mode)
+        val preset = selected
+        if (preset != null && PlaybackService.authorized())
+            PlaybackService.status.section(preset.id, mode) { mode.config(preset).toJsonString() }?.let(::play)
+        refresh()
+    }
+
+    private fun play(session: PlaybackSession) {
+        startForegroundService(Intent(this, PlaybackService::class.java).setAction(PlaybackService.START)
+            .putExtra(PlaybackService.CONFIG, session.config).putExtra(PlaybackService.NAME, session.name)
+            .putExtra(PlaybackService.PRESET_ID, session.presetId).putExtra(PlaybackService.MODE, session.mode?.name)
+            .putExtra(PlaybackService.START_FLAT, session.flat))
+    }
+
+    private fun earKey() = SpannableStringBuilder()
+        .append("Left, solid line", ForegroundColorSpan(appearance.left), 0).append(" · ")
+        .append("Right, dashed line", ForegroundColorSpan(appearance.right), 0).append(" · dB change")
+
+    private fun showFacts(preset: EqPreset, mode: PresetPlaybackMode) {
+        facts.removeAllViews()
+        fun fact(name: String, value: String) {
+            if (value.isBlank()) return
+            facts.addView(LinearLayout(this).apply {
+                isScreenReaderFocusable = true
+                addView(label(name, 14, appearance.muted), LinearLayout.LayoutParams(0, -2, 1f))
+                addView(label(value, 14, appearance.ink).apply { gravity = Gravity.END },
+                    LinearLayout.LayoutParams(0, -2, 1.3f).apply { marginStart = dp(12) })
+            }, spaced(4))
+        }
         val active = mode.config(preset).preset
         val gain = PlaybackGain.forPlayback(active)
-        fun signed(db: Double) = String.format(Locale.getDefault(), "%+.2f dB", db)
-        val fit = preset.fit
-        val stereoRms = if (mode == PresetPlaybackMode.BOTH) fit?.stereoRms else null
-        val rms = if (mode == PresetPlaybackMode.CHANNEL) null else stereoRms ?: fit?.mainRms
-        if (rms != null) {
-            val label = if (stereoRms == null) "Main EQ RMS" else "Stereo RMS"
-            appendLine(String.format(Locale.getDefault(), "%s  %.3f dB", label, rms))
+        if (mode != PresetPlaybackMode.CHANNEL) fact("Preamp", PresetText.setting(active.commonPreampDb))
+        fact("Channel Match", when {
+            preset.matchLeftOut -> "Left out when saved"
+            PresetKind.of(preset) == PresetKind.MAIN -> "None"
+            mode == PresetPlaybackMode.MAIN -> "Left out"
+            else -> "Included"
+        })
+        fact("Level at 1 kHz", if (graph.separateEars) "Left ${PresetText.db(gain.leftDb)}, right ${PresetText.db(gain.rightDb)}"
+            else PresetText.db(gain.leftDb))
+        if (active.gain.outputDb != 0.0) fact("Gain after filters", PresetText.db(active.gain.outputDb))
+        if (gain.protectionDb != 0.0) fact("Turned down to avoid clipping", PresetText.db(gain.protectionDb))
+        fact("Headroom", PresetText.db(gain.headroomDb, signed = false))
+        val fit = preset.fit ?: return
+        val stereo = if (mode == PresetPlaybackMode.BOTH) fit.stereoRms else null
+        if (mode != PresetPlaybackMode.CHANNEL) (stereo ?: fit.mainRms)?.let {
+            fact("Average deviation from target", String.format(Locale.US, "%.2f dB", it))
         }
-        val preamp = if (mode == PresetPlaybackMode.CHANNEL) "—" else signed(active.commonPreampDb)
-        appendLine("Main EQ preamp  $preamp")
-        appendLine("Gain at 1 kHz  L ${signed(gain.leftDb)} / R ${signed(gain.rightDb)}")
-        append(String.format(Locale.getDefault(), "Est. peak headroom  %.2f dB · 48 kHz", gain.headroomDb))
-        if (active.gain.outputDb != 0.0) append("\nPost-filter gain  ${signed(active.gain.outputDb)}")
-        if (gain.protectionDb != 0.0) append("\nClipping protection  ${signed(gain.protectionDb)}")
+        fact("Headphones", fit.device)
+        fact("Ear tips", listOf(fit.tips, fit.size).filter(String::isNotEmpty).joinToString(", "))
+        fact("Target", fit.target)
+        fact("Fitter", fit.fitter)
     }
 
-    private fun describeFilters(preset: EqPreset): String = buildString {
-        val sections = listOf(Triple("Main PEQ", preset.commonPreampDb, preset.commonBands),
-            Triple("Left channel", preset.leftPreampDb, preset.leftBands),
-            Triple("Right channel", preset.rightPreampDb, preset.rightBands))
-        for ((name, preamp, bands) in sections) {
-            if (bands.isEmpty() && preamp == 0.0) continue
-            if (isNotEmpty()) append("\n\n")
-            append(name)
-            append(String.format(Locale.getDefault(), "\nPreamp %+.2f dB", preamp))
-            for (band in bands) {
-                append(String.format(Locale.getDefault(), "\n%s  %.1f Hz  %+.2f dB  Q %.2f",
-                    band.type.apoCode, band.frequencyHz, band.gainDb, band.q))
-                if (!band.enabled) append("  Off")
-            }
-        }
+    private fun describeFilters(preset: EqPreset): String {
+        fun section(name: String, preamp: Double, bands: List<PeqBand>) =
+            if (bands.isEmpty() && preamp == 0.0) null
+            else (listOf("$name · preamp ${PresetText.setting(preamp)}") + bands.map { band ->
+                listOfNotNull(band.type.spoken, PresetText.hz(band.frequencyHz),
+                    PresetText.setting(band.gainDb).takeIf { band.type.supportsGain }, PresetText.q(band.q),
+                    "Off".takeIf { !band.enabled }).joinToString("  ")
+            }).joinToString("\n")
+        return listOfNotNull(section("Main EQ", preset.commonPreampDb, preset.commonBands),
+            section("Left", preset.leftPreampDb, preset.leftBands),
+            section("Right", preset.rightPreampDb, preset.rightBands)).joinToString("\n\n")
     }
 
     private fun View.visible(show: Boolean) { visibility = if (show) View.VISIBLE else View.GONE }
@@ -1252,7 +1358,7 @@ class PlaybackActivity : Activity() {
         }
     }
 
-    private fun stagePreset(read: () -> EqualizerApoParser.ParseResult) {
+    private fun stagePreset(matchOmitted: Boolean = false, read: () -> EqualizerApoParser.ParseResult) {
         if (savingPreset) {
             Toast.makeText(this, "Try importing again after the current preset saves.", Toast.LENGTH_SHORT).show()
             return
@@ -1264,7 +1370,7 @@ class PlaybackActivity : Activity() {
                 if (isDestroyed || sequence != request) return@post
                 result.onSuccess {
                     if (screen != Screen.REVIEW) reviewParent = screen
-                    incoming = it.preset
+                    incoming = it.preset.copy(matchLeftOut = matchOmitted)
                     saveError = ""
                     reviewName.setText(it.preset.name)
                     skippedLines = it.warnings.size
@@ -1297,7 +1403,7 @@ class PlaybackActivity : Activity() {
                 savingPreset = false
                 result.onSuccess {
                     reloadLibrary()
-                    pairedMode = PresetPlaybackMode.BOTH
+                    keepMode(PresetPlaybackMode.BOTH)
                     navigate(Screen.HOME)
                     home.scrollTo(0, 0)
                     Toast.makeText(this, "Saved to your preset library.", Toast.LENGTH_SHORT).show()
@@ -1336,10 +1442,6 @@ class PlaybackActivity : Activity() {
             return
         }
         if (request == GENERATE_EQ) {
-            if (result == AutoEqActivity.RESULT_HOME) {
-                openHome()
-                return
-            }
             val text = data?.getStringExtra(AutoEqActivity.RESULT_PRESET)
             if (result != RESULT_OK || text.isNullOrEmpty()) return
             val name = data.getStringExtra(AutoEqActivity.RESULT_NAME) ?: "Generated EQ"
@@ -1372,25 +1474,10 @@ class PlaybackActivity : Activity() {
         }
     }
 
-    private fun offerLibraryRestore() {
-        val preferences = getPreferences(MODE_PRIVATE)
-        if (saved.isNotEmpty() || screen != Screen.HOME || intent.action == Intent.ACTION_SEND ||
-            bugDialog?.isShowing == true || preferences.getBoolean(RESTORE_OFFER_SEEN, false)) return
-
-        fun markSeen() = preferences.edit().putBoolean(RESTORE_OFFER_SEEN, true).apply()
-        restoreOffer = AlertDialog.Builder(this)
-            .setTitle("Import a previous library backup?")
-            .setMessage("Choose a library backup made by Phone EQ. If this is your first time using the app, tap Skip.")
-            .setPositiveButton("Import backup") { _, _ -> markSeen(); chooseLibraryBackup() }
-            .setNegativeButton("Skip") { _, _ -> markSeen() }
-            .setOnCancelListener { markSeen() }
-            .show()
-    }
-
     @Suppress("DEPRECATION")
     private fun chooseLibraryBackupDestination() {
         val picker = Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-            .setType("application/json").putExtra(Intent.EXTRA_TITLE, "YinYang-Phone-EQ-Library.json")
+            .setType("application/json").putExtra(Intent.EXTRA_TITLE, "YYEQ-PhoneEQ-Library.json")
         try {
             startActivityForResult(picker, SAVE_LIBRARY)
         } catch (_: ActivityNotFoundException) {
@@ -1430,7 +1517,7 @@ class PlaybackActivity : Activity() {
                     onFailure = { error ->
                         if (error is IOException || error is IllegalArgumentException) error.message
                             ?: "Could not restore the library backup."
-                        else "Choose a valid Phone EQ library backup file."
+                        else "Choose a valid PhoneEQ library backup file."
                     }
                 )
                 Toast.makeText(this, message, Toast.LENGTH_LONG).show()
@@ -1476,13 +1563,16 @@ class PlaybackActivity : Activity() {
             return
         }
         val mode = PresetPlaybackMode.forPreset(preset, pairedMode)
-        val config = mode.config(preset)
-        startForegroundService(Intent(this, PlaybackService::class.java).setAction(PlaybackService.START)
-            .putExtra(PlaybackService.CONFIG, config.toJsonString()).putExtra(PlaybackService.NAME, preset.name)
-            .putExtra(PlaybackService.PRESET_ID, preset.id).putExtra(PlaybackService.MODE, mode.name))
+        play(PlaybackSession(mode.config(preset).toJsonString(), preset.name, preset.id, mode))
     }
 
     companion object {
+        // Corners in dp. A radius larger than the button makes it fully round.
+        private const val CONTROL = 10
+        private const val PANEL = 16
+        private const val SHEET = 24
+        private const val ROUND = 100
+        private val MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         private const val OPEN_TXT = 1
         private const val SHIZUKU_REQUEST = 2
         private const val NOTIFICATION_REQUEST = 3
@@ -1490,7 +1580,6 @@ class PlaybackActivity : Activity() {
         private const val SAVE_LIBRARY = 5
         private const val RESTORE_LIBRARY = 6
         private const val GENERATE_EQ = 7
-        private const val RESTORE_OFFER_SEEN = "libraryRestoreOfferSeen"
         private const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
         private val COMPANION_PACKAGES = setOf("com.yinyangeq.android.companion") +
             BuildConfig.COMPANION_PREVIEW_PACKAGES.split(',').filter(String::isNotEmpty)

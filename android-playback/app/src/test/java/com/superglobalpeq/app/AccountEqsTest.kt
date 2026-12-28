@@ -85,17 +85,128 @@ class AccountEqsTest {
         assertNotEquals(oldChallenge, account.approval!!.challenge)
     }
 
-    @Test fun expiredRequestClearsWithoutNetwork() {
+    @Test fun expiredCodeIsCheckedOnceMoreBeforeItIsDropped() = StubSite().use { stub ->
         val store = MemoryGrant()
         var now = System.currentTimeMillis()
-        val account = controller(store, now = { now })
+        val account = controller(store, endpoint = stub.url, now = { now })
         account.startLink()
-        assertEquals(AccountEqs.State.WAITING, account.state)
         now = store.issued() + 600_001
+
+        stub.stop()
         account.check()
         assertEquals(AccountEqs.State.EXPIRED, account.state)
-        assertEquals(0L, store.issued())
         assertNull(account.approval)
+        assertNotNull("The server could not say whether the code was approved", store.secret())
+
+        // Approved in the last minute, first seen by the app after the code expired.
+        stub.start()
+        stub.reply(200, LINKED_REPLY)
+        account.check(force = true)
+        assertEquals(AccountEqs.State.LINKED, account.state)
+        assertEquals("Reference EQ", account.entries.single().name)
+    }
+
+    @Test fun refusedExpiredCodeIsCleared() = StubSite().use { stub ->
+        val store = MemoryGrant()
+        var now = System.currentTimeMillis()
+        val account = controller(store, endpoint = stub.url, now = { now })
+        account.startLink()
+        now = store.issued() + 600_001
+        stub.reply(403, REFUSED)
+        account.check()
+        assertEquals(AccountEqs.State.EXPIRED, account.state)
+        assertNull(store.secret())
+        assertEquals(0L, store.issued())
+    }
+
+    @Test fun returningFromTheApprovalPageChecksAtOnce() = StubSite().use { stub ->
+        val account = controller(MemoryGrant(), endpoint = stub.url)
+        account.startLink()
+        stub.reply(403, REFUSED)
+        account.check()
+        assertEquals(AccountEqs.State.WAITING, account.state)
+        stub.reply(200, LINKED_REPLY)
+        account.check()
+        assertEquals(AccountEqs.State.LINKED, account.state)
+    }
+
+    @Test fun cancellingRemovesALinkThatWasAlreadyApproved() = StubSite().use { stub ->
+        val account = controller(MemoryGrant(), endpoint = stub.url)
+        account.startLink()
+        stub.requests.clear()
+        stub.reply(200, "{\"ok\":true}")
+        account.cancelRequest()
+        assertEquals(AccountEqs.State.CANCELLED, account.state)
+        assertEquals(listOf("DELETE /api/companion/library"), stub.requests.toList())
+    }
+
+    @Test fun cancellingDoesNotWaitForAStalledServer() = StubSite().use { stub ->
+        val release = java.util.concurrent.CountDownLatch(1)
+        val background = java.util.concurrent.Executors.newSingleThreadExecutor()
+        try {
+            val account = controller(MemoryGrant(), endpoint = stub.url, background = background)
+            account.startLink()
+            stub.requests.clear()
+            stub.hold = release
+            stub.reply(200, "{\"ok\":true}")
+            account.cancelRequest()
+            assertEquals(AccountEqs.State.CANCELLED, account.state)
+            assertFalse("The canceled state and Get a new code are shown at once", account.busy)
+            account.startLink()
+            assertEquals(AccountEqs.State.WAITING, account.state)
+            assertNotNull(account.approval)
+            assertFalse(account.busy)
+        } finally {
+            release.countDown()
+            background.shutdown()
+        }
+        assertTrue(background.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals(listOf("DELETE /api/companion/library"), stub.requests.toList())
+    }
+
+    @Test fun onlyTheSiteCanEndALinkOrDropTheSavedCopy() = StubSite().use { stub ->
+        val store = MemoryGrant()
+        val account = controller(store, endpoint = stub.url)
+        account.startLink()
+        stub.reply(200, LINKED_REPLY)
+        account.check()
+        val page = "<html>Blocked</html>"
+        for ((status, body, type) in listOf(
+            Triple(403, page, "text/html"), Triple(410, page, "text/html"), Triple(200, page, "text/html"),
+            Triple(503, "{}", "application/json"), Triple(409, "{}", "application/json"),
+        )) {
+            stub.reply(status, body, type)
+            account.check(force = true)
+            assertEquals("$status $type", AccountEqs.State.OFFLINE, account.state)
+            assertEquals(1, account.entries.size)
+            assertTrue(account.hasLink)
+            assertNotNull(store.cachedPages())
+        }
+        // A reply for another app cannot delete a link that already worked.
+        stub.reply(200, "{\"eqs\":[],\"epoch\":\"e\",\"revision\":2,\"next\":null}")
+        account.check(force = true)
+        assertEquals(AccountEqs.State.ERROR, account.state)
+        assertNotNull(store.secret())
+        stub.reply(403, REFUSED)
+        account.check(force = true)
+        assertEquals(AccountEqs.State.PAUSED, account.state)
+        assertNull(store.cachedPages())
+    }
+
+    @Test fun savedCopyIsShownBeforeTheNetworkAnswers() = StubSite().use { stub ->
+        val store = MemoryGrant()
+        controller(store, endpoint = stub.url).run {
+            startLink()
+            stub.reply(200, LINKED_REPLY)
+            check()
+        }
+        val seen = mutableListOf<Pair<Boolean, Int>>()
+        val reopened = controller(store, endpoint = "http://127.0.0.1:1")
+        reopened.observe = { seen += reopened.busy to reopened.entries.size }
+        reopened.check()
+        assertTrue(seen.toString(), seen.contains(true to 1))
+        assertEquals(AccountEqs.State.OFFLINE, reopened.state)
+        assertEquals(1, reopened.entries.size)
     }
 
     @Test fun phoneAccountLifecycleAgainstWebsiteFixture() {
@@ -208,9 +319,14 @@ class AccountEqsTest {
         return ShortArray(960) { 8000 }.also { engine.processInterleavedPcm16(it, it.size) }
     }
 
-    private fun controller(store: MemoryGrant, endpoint: String = site, now: () -> Long = System::currentTimeMillis): AccountEqs {
+    private fun controller(
+        store: MemoryGrant,
+        endpoint: String = site,
+        now: () -> Long = System::currentTimeMillis,
+        background: Executor = Executor(Runnable::run),
+    ): AccountEqs {
         val immediate = Executor(Runnable::run)
-        return AccountEqs(store, AccountLibraryClient(endpoint, true), immediate, immediate, now, { 0L })
+        return AccountEqs(store, AccountLibraryClient(endpoint, true), immediate, immediate, now, { 0L }, background)
     }
 
     private fun fixture(path: String) = JSONObject(URL(site + path).openStream().bufferedReader().use { it.readText() })
@@ -234,5 +350,39 @@ class AccountEqsTest {
         override fun storePages(pages: JSONArray) { this.pages = pages }
         override fun dropCache() { pages = null }
         private fun ByteArray.toHex() = joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and 255) }
+    }
+
+    /** A one-reply local website. */
+    private class StubSite : AutoCloseable {
+        val requests = java.util.concurrent.CopyOnWriteArrayList<String>()
+        @Volatile private var answer = Triple(200, "{\"ok\":true}", "application/json")
+        @Volatile var hold: java.util.concurrent.CountDownLatch? = null
+        private var server: com.sun.net.httpserver.HttpServer? = null
+        private val port = java.net.ServerSocket(0).use { it.localPort }
+        val url = "http://127.0.0.1:$port"
+        init { start() }
+        fun start() {
+            server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", port), 0).apply {
+                createContext("/") { exchange ->
+                    requests += exchange.requestMethod + " " + exchange.requestURI.path
+                    hold?.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                    val (status, body, type) = answer
+                    exchange.responseHeaders.set("Content-Type", type)
+                    val bytes = body.toByteArray()
+                    exchange.sendResponseHeaders(status, bytes.size.toLong())
+                    exchange.responseBody.use { it.write(bytes) }
+                }
+                start()
+            }
+        }
+        fun reply(status: Int, body: String, type: String = "application/json") { answer = Triple(status, body, type) }
+        fun stop() { server?.stop(0); server = null }
+        override fun close() = stop()
+    }
+
+    private companion object {
+        const val REFUSED = "{\"error\":\"Link your companion from an approved browser with Sync enabled.\"}"
+        const val LINKED_REPLY = "{\"app\":\"phone-eq\",\"eqs\":[{\"id\":\"r\",\"name\":\"Reference EQ\"," +
+            "\"text\":\"Preamp: -4 dB\"}],\"epoch\":\"e\",\"revision\":1,\"next\":null}"
     }
 }

@@ -32,7 +32,7 @@ final class SignalMonitor extends LinearLayout {
         addView(splBar,-1,dp(c,12));
         LinearLayout marks=new LinearLayout(c);addView(marks);
         for(String unit:new String[]{"40","80","120 dB SPL"}){
-            TextView mark=text(c,unit,11,MUTED,false);
+            TextView mark=text(c,unit,12,MUTED,false);
             mark.setGravity(unit.equals("40")?android.view.Gravity.START:unit.equals("80")?android.view.Gravity.CENTER:android.view.Gravity.END);
             marks.addView(mark,new LinearLayout.LayoutParams(0,-2,1));
         }

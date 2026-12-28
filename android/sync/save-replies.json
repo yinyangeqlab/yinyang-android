@@ -1,0 +1,16 @@
+[
+ {"case": "stored", "status": 200, "type": "application/json", "body": "{\"ok\":true}", "script": "saveFinished()"},
+ {"case": "older copy on the phone", "status": 409, "type": "application/json", "body": "{\"error\":\"Your library changed. Refresh before saving.\"}", "script": "saveFailed(false,\"Your library changed. Refresh before saving.\",true)"},
+ {"case": "30 saved EQs", "status": 409, "type": "application/json", "body": "{\"error\":\"Organize your 30 saved EQs in My Collection before adding another.\"}", "script": "saveFailed(false,\"Organize your 30 saved EQs in My Collection before adding another.\",true)"},
+ {"case": "backup refused", "status": 409, "type": "application/json", "body": "{\"error\":\"Backup changed or access was revoked. Refresh Sync.\"}", "script": "saveFailed(false,\"Backup changed or access was revoked. Refresh Sync.\",true)"},
+ {"case": "invalid", "status": 400, "type": "application/json; charset=utf-8", "body": "{\"error\":\"The EQ preamp is invalid.\"}", "script": "saveFailed(false,\"The EQ preamp is invalid.\",false)"},
+ {"case": "no permission", "status": 403, "type": "application/json", "body": "{\"error\":\"Link again to approve library edits.\"}", "script": "saveFailed(false,\"Link again to approve library edits.\",false)"},
+ {"case": "too large", "status": 413, "type": "application/json", "body": "{\"error\":\"Request is too large.\"}", "script": "saveFailed(false,\"Request is too large.\",false)"},
+ {"case": "refused without a reason", "status": 422, "type": "application/json", "body": "{}", "script": "saveFailed(false,\"My Collection did not accept this. Refresh Sync and try again.\",false)"},
+ {"case": "another server's page", "status": 403, "type": "text/html", "body": "<html>Blocked</html>", "script": "saveFailed(true,\"Couldn’t reach My Collection. Try again when you’re online.\",false)"},
+ {"case": "another server's conflict", "status": 409, "type": "text/html", "body": "<html>Conflict</html>", "script": "saveFailed(true,\"Couldn’t reach My Collection. Try again when you’re online.\",false)"},
+ {"case": "site error", "status": 503, "type": "application/json", "body": "{\"error\":\"The site could not answer just now. Try again in a minute.\"}", "script": "saveFailed(true,\"Couldn’t reach My Collection. Try again when you’re online.\",false)"},
+ {"case": "redirect", "status": 302, "type": "text/html", "body": "", "script": "saveFailed(true,\"Couldn’t reach My Collection. Try again when you’re online.\",false)"},
+ {"case": "sign-in page instead of the site", "status": 200, "type": "text/html", "body": "<html>Sign in</html>", "script": "saveFailed(true,\"Couldn’t reach My Collection. Try again when you’re online.\",false)"},
+ {"case": "lost reply", "status": 0, "type": "", "body": "", "script": "saveFailed(true,\"Couldn’t reach My Collection. Try again when you’re online.\",false)"}
+]

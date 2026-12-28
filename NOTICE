@@ -10,3 +10,5 @@ software and reproduce this notice.
 Third-party software, marks, photographs, and other materials retain their
 respective ownership and license notices. Qudelix names and product images
 belong to their respective owners.
+
+YYEQ App Manager includes the Shizuku API and provider 13.1.5 (https://github.com/RikkaApps/Shizuku-API) under the Apache License 2.0.

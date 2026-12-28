@@ -307,7 +307,8 @@ public final class ReportClient {
             if (status == 404 && body == null && contentType != null && contentType.startsWith("application/json")) {
                 return new JSONObject().put("unavailable", true);
             }
-            if (status != 200 && status != 409) throw new IOException("Report service unavailable.");
+            boolean refused = status >= 400 && status < 500 && contentType != null && contentType.startsWith("application/json");
+            if (status != 200 && !refused) throw new IOException("Report service unavailable.");
             try (InputStream input = status == 200 ? connection.getInputStream() : connection.getErrorStream();
                  ByteArrayOutputStream output = new ByteArrayOutputStream()) {
                 byte[] buffer = new byte[4096];
@@ -316,7 +317,7 @@ public final class ReportClient {
                     output.write(buffer, 0, count);
                 }
                 JSONObject result = new JSONObject(output.toString("UTF-8"));
-                if (status != 200) throw new IOException(result.optString("error", "Try the current build."));
+                if (status != 200) throw new Refused(result.optString("error").replaceAll("\\p{Cntrl}", " ").trim());
                 return result;
             }
         } finally {
@@ -324,6 +325,12 @@ public final class ReportClient {
         }
     }
 
+    /** The service answered and said no. Its own reason is shown. */
+    private static final class Refused extends IOException {
+        Refused(String reason) {
+            super(reason.isEmpty() ? "The report service did not accept this." : reason.substring(0, Math.min(300, reason.length())));
+        }
+    }
     private interface Request { JSONObject run() throws Exception; }
     private interface Success { void run(JSONObject result); }
 
@@ -339,7 +346,7 @@ public final class ReportClient {
                     if (activity.isDestroyed() || activity.isFinishing()) return;
                     retry.run();
                     String message = error.getMessage();
-                    Toast.makeText(activity, ALREADY_SENT.equals(message) || "Send the updated report from the build you tested.".equals(message)
+                    Toast.makeText(activity, ALREADY_SENT.equals(message) || error instanceof Refused
                         ? message : "Couldn't reach the report service. Try again.", Toast.LENGTH_LONG).show();
                 });
             }

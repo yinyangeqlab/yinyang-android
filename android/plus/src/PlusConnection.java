@@ -267,12 +267,12 @@ final class PlusConnection {
                             if(levels.hasPairingStatus){
                                 boolean connected=previousPeers==null || !previousPeers.containsAll(levels.connectedPeers);
                                 previousPeers=levels.connectedPeers;
-                                if(connected && levels.pairing && !levels.automaticPairing && "1.0.3".equals(initial.firmware)){
+                                if(connected && levels.pairing && !levels.automaticPairing && PlusSupport.PAIRING.on(initial)){
                                     try{PlusUsbProtocol.stopPairing(link);}
                                     catch(IOException error){post(id,()->ui.error(error.getMessage()));}
                                 }
                             }
-                            boolean want = audio && levels.playing && !levels.voice && "1.0.3".equals(initial.firmware);
+                            boolean want = audio && levels.playing && !levels.voice && PlusSupport.METER.on(initial);
                             if (want != subscribed) {
                                 link.resetMeter();
                                 PlusLevels.meter(link, initial.packetSize, want); subscribed = want;

@@ -7,7 +7,9 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -56,7 +58,6 @@ class AutoEqActivity : Activity() {
     private val targets by lazy { TargetCatalog(this) }
     private lateinit var appearance: PhoneAppearance
     private lateinit var page: WebView
-    private var themeIndex = 0
     private var ready = false
     private var pageGone = false
     private var backRegistered = false
@@ -67,10 +68,9 @@ class AutoEqActivity : Activity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
-        themeIndex = intent.getIntExtra(THEME, 0).takeIf { it in PhoneAppearance.names.indices } ?: 0
-        if (themeIndex == 2) setTheme(android.R.style.Theme_Material_Light_NoActionBar)
+        appearance = PhoneAppearance.of(intent.getIntExtra(THEME, PhoneAppearance.SYSTEM), resources.configuration)
+        setTheme(appearance.style)
         super.onCreate(savedInstanceState)
-        appearance = PhoneAppearance.at(themeIndex)
         pendingFitExport = savedInstanceState?.getString("fitExport")
 
         val root = LinearLayout(this).apply {
@@ -85,31 +85,35 @@ class AutoEqActivity : Activity() {
         }
         val bar = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPaddingRelative(dp(12), dp(6), dp(16), dp(6))
+            setPaddingRelative(dp(16), dp(4), dp(16), dp(4))
         }
+        val medium = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         bar.addView(Button(this).apply {
-            text = "Home"
+            text = "Back"
             isAllCaps = false
-            textSize = 15f
+            textSize = 14f
+            typeface = medium
+            stateListAnimator = null
             setTextColor(appearance.ink)
             minHeight = dp(48)
-            background = GradientDrawable().apply {
+            fun edge(color: Int, width: Int) = GradientDrawable().apply {
                 setColor(appearance.panel)
-                setStroke(dp(1), appearance.line)
+                setStroke(dp(width), color)
                 cornerRadius = dp(10).toFloat()
             }
-            setOnClickListener {
-                setResult(RESULT_HOME)
-                finish()
+            background = StateListDrawable().apply {
+                addState(intArrayOf(android.R.attr.state_focused), edge(appearance.ink, 2))
+                addState(intArrayOf(), edge(appearance.control, 1))
             }
+            setOnClickListener { leave() }
         }, -2, -2)
         bar.addView(TextView(this).apply {
             text = "Create EQ"
-            textSize = 21f
+            textSize = 24f
             setTextColor(appearance.ink)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            typeface = medium
             isAccessibilityHeading = true
-        }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(14) })
+        }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(12) })
         root.addView(bar, -1, -2)
         root.addView(View(this).apply {
             setBackgroundColor(appearance.line)
@@ -143,7 +147,7 @@ class AutoEqActivity : Activity() {
         window.navigationBarColor = appearance.background
         val bars = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
             WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-        root.post { root.windowInsetsController?.setSystemBarsAppearance(if (themeIndex == 2) bars else 0, bars) }
+        root.post { root.windowInsetsController?.setSystemBarsAppearance(if (appearance.light) bars else 0, bars) }
         root.requestApplyInsets()
         onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, back)
         backRegistered = true
@@ -208,7 +212,7 @@ class AutoEqActivity : Activity() {
                 }
             }
         }
-        val theme = if (themeIndex == 2) "light" else "dark"
+        val theme = if (appearance.light) "light" else "dark"
         val bootstrap = "<script>init(false,false,${color(appearance.background)},${color(appearance.ink)}," +
             "${color(appearance.panel)},${color(appearance.line)},'$theme',true,${color(appearance.accent)}," +
             "${color(appearance.muted)},${color(appearance.active)},true,'phone-eq');</script>"
@@ -285,7 +289,7 @@ class AutoEqActivity : Activity() {
                 if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
                     Log.d("PhoneEQ.Catalog", "Catalog request failed: ${failure.javaClass.simpleName} · ${failure.message}")
                 }
-                val reason = if (online()) "Target service unavailable. Try again." else OFFLINE_INDEX
+                val reason = if (online()) TargetCatalog.problem(key) else OFFLINE_INDEX
                 runOnUiThread { js("targetReply($request,null,${JSONObject.quote(reason)})") }
             }
         }
@@ -409,7 +413,7 @@ class AutoEqActivity : Activity() {
                 }
             }
         }
-        // Device Blind A/B, the DSP editor and Sync stay in YYEQ5K.
+        // Blind Comparison, the DSP editor and Sync stay in YYEQ5K.
         @JavascriptInterface fun fits(shared: String?, match: String?) = true
         @JavascriptInterface fun compareGeneratedFits(payload: String?) = Unit
         @JavascriptInterface fun draft(payload: String?) = Unit
@@ -435,7 +439,6 @@ class AutoEqActivity : Activity() {
 
     companion object {
         const val THEME = "theme"
-        const val RESULT_HOME = Activity.RESULT_FIRST_USER
         const val RESULT_NAME = "name"
         const val RESULT_PRESET = "preset"
         private const val SITE = "https://yinyangeq.com"

@@ -2,6 +2,7 @@ package com.superglobalpeq.app
 
 import android.content.SharedPreferences
 import com.superglobalpeq.app.model.EqPreset
+import com.superglobalpeq.app.model.PeqBand
 import java.io.IOException
 import java.util.UUID
 import org.json.JSONObject
@@ -44,7 +45,10 @@ internal class PresetLibrary(private val preferences: SharedPreferences) {
         preset
     }
 
-    fun saveAndSelect(preset: EqPreset) = synchronized(libraryLock) {
+    /** An EQ that is already here under the same name is selected instead of being saved twice. */
+    fun saveAndSelect(incoming: EqPreset) = synchronized(libraryLock) {
+        val preset = load().firstOrNull { it.name == incoming.name && it.sameSettings(incoming) }
+            ?.let { it.copy(matchLeftOut = it.matchLeftOut || incoming.matchLeftOut) } ?: incoming
         val serialized = preset.toJson().toString()
         val key = PREFIX + preset.id
         val previous = preferences.getString(key, null)
@@ -106,9 +110,16 @@ internal class PresetLibrary(private val preferences: SharedPreferences) {
             val rollback = preferences.edit()
             originals.forEach { (key, oldValue) -> rollback.putString(key, oldValue) }
             rollback.apply()
-            throw IOException("Phone EQ could not save the restored presets. Check available space and try again.")
+            throw IOException("PhoneEQ could not save the restored presets. Check available space and try again.")
         }
         added
+    }
+
+    private fun EqPreset.sameSettings(other: EqPreset): Boolean {
+        fun plain(bands: List<PeqBand>) = bands.map { it.copy(id = "") }
+        fun plain(preset: EqPreset) = preset.copy(id = "", updatedAtEpochMs = 0, baseline = null, matchLeftOut = false,
+            commonBands = plain(preset.commonBands), leftBands = plain(preset.leftBands), rightBands = plain(preset.rightBands))
+        return plain(this) == plain(other)
     }
 
     companion object {

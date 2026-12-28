@@ -192,7 +192,7 @@ public final class DevicePicker extends AppearanceActivity {
         LinearLayout top=new LinearLayout(this);
         top.setGravity(Gravity.CENTER_VERTICAL);
         body.addView(top);
-        TextView title=text(this,"Companion",27,INK,true);
+        TextView title=text(this,"YYEQ 5K",24,INK,true);
         if(Build.VERSION.SDK_INT>=28)title.setAccessibilityHeading(true);
         top.addView(title,new LinearLayout.LayoutParams(0,-2,1));
         Button settings=CompanionActions.style(new Button(this),false);
@@ -223,7 +223,7 @@ public final class DevicePicker extends AppearanceActivity {
         label(body,"Fit a headphone measurement to a target.",15,false);
         action(body,"Generate EQ",current==null,()->startActivity(new Intent(this,LabActivity.class)
                 .putExtra(STANDALONE,true).putExtra("autoEq",true)));
-        action(body,"Saved library",false,()->{
+        action(body,"Saved EQs",false,()->{
             Intent library=new Intent(this,LabActivity.class).putExtra(STANDALONE,true);
             DeviceBinding selected=DeviceBinding.current(this);
             startActivity(selected==null?library:selected.tag(library));
@@ -237,8 +237,8 @@ public final class DevicePicker extends AppearanceActivity {
                 .setOnMenuItemClickListener(item->{pickLocalBackup(true);return true;});
         popup.getMenu().add("Restore local library").setEnabled(actionsReady())
                 .setOnMenuItemClickListener(item->{pickLocalBackup(false);return true;});
-        popup.getMenu().add("About Companion").setOnMenuItemClickListener(item->{
-            new AlertDialog.Builder(this).setTitle("About Companion").setMessage(buildVersion(this))
+        popup.getMenu().add("About YYEQ 5K").setOnMenuItemClickListener(item->{
+            new AlertDialog.Builder(this).setTitle("About YYEQ 5K").setMessage(buildVersion(this))
                     .setPositiveButton("Close",null).show();
             return true;
         });
@@ -255,7 +255,7 @@ public final class DevicePicker extends AppearanceActivity {
         LinearLayout card=new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(this,16),dp(this,12),dp(this,16),dp(this,16));
-        card.setBackground(box(this,PANEL,LINE,14));
+        card.setBackground(box(this,PANEL,LINE,16));
         LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(-1,-2);
         size.topMargin=dp(this,12);
         size.bottomMargin=dp(this,4);
@@ -266,6 +266,7 @@ public final class DevicePicker extends AppearanceActivity {
         boolean plus=selected.profile.model==DeviceProfile.Model.PLUS;
         String address=selected.bluetooth.isEmpty()?selected.profile.address:selected.bluetooth;
         Button open=action(card,"Reconnect",true,()->openSelected(selected));
+        Button offline=action(card,"Edit Phone Draft",false,()->enter(selected));
         switchDevice=action(card,"Switch device",false,()->setDeviceChoices(!choosingDevice));
         Runnable refresh=()->{
             BluetoothDevice device=allowed()?BluetoothPages.paired(this,address,plus):null;
@@ -276,9 +277,13 @@ public final class DevicePicker extends AppearanceActivity {
             if(!status.contentEquals(connection.getText()))connection.setText(status);
             boolean available=plus && hasUsb || link!=null && link.connected;
             open.setText(available?"Open EQ":"Reconnect");
+            offline.setVisibility(available?View.GONE:View.VISIBLE);
         };
         connectionLabels.add(refresh);
         refresh.run();
+        if(!plus && getSharedPreferences(selected.profile.key+".peq-workbench",MODE_PRIVATE)
+                .contains(selected.profile.address+".auditionGroup"))
+            label(card,"A comparison EQ may still be playing on the 5K. Open EQ to restore your saved preset.",14,false);
     }
 
     private void openSelected(DeviceBinding selected){
@@ -426,7 +431,8 @@ public final class DevicePicker extends AppearanceActivity {
                         if(output==null)throw new IOException("Could not open the backup destination.");
                         output.write(contents);
                     }
-                    outcome="Library backup saved.";
+                    outcome=library.leftOut==0?"Library backup saved."
+                            :"Library backup saved without "+library.leftOut+(library.leftOut==1?" entry":" entries")+" that could not be read.";
                 }else{
                     int count;
                     try(InputStream input=getContentResolver().openInputStream(uri)){
