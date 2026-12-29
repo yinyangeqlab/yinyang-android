@@ -35,8 +35,8 @@ android {
         applicationId = "com.yinyangeq.android.playback"
         minSdk = 33
         targetSdk = 36
-        versionCode = 26
-        versionName = "0.5.0"
+        versionCode = 27
+        versionName = "0.5.1"
         buildConfigField("String", "ACCOUNT_SITE", "\"https://yinyangeq.com\"")
         buildConfigField("String", "COMPANION_PREVIEW_PACKAGES", "\"\"")
     }

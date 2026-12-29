@@ -25,12 +25,12 @@ class PhoneAppearanceTest {
         assertEquals(PhoneAppearance.BLUE, PhoneAppearance.firstChoice(newInstall = false))
     }
 
-    @Test fun earsAreRedAndBlueExceptInMono() {
+    @Test fun earsAreRedAndBlueAndGrayInMono() {
         for (index in (0..9) - 5) {
             val look = PhoneAppearance.at(index)
             if (look.mono) {
                 assertEquals(look.ink, look.left)
-                assertEquals(look.ink, look.right)
+                assertEquals(if (look.light) "6b6b6b" else "8c8c8c", hex(look.right))
             } else {
                 assertEquals(if (look.light) "a42f4c" else "f56d78", hex(look.left))
                 assertEquals(if (look.light) "145f9d" else "8db4f0", hex(look.right))

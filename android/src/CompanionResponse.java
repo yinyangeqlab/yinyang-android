@@ -82,11 +82,12 @@ final class CompanionResponse extends View {
         paint.setStyle(Paint.Style.STROKE);
         for(int channel=traces.lines.length-1;channel>=0;channel--){
             int accent=stage==ResponseTraces.Stage.MATCH
-                    ? channel==0?CompanionEditor.left(getContext(),null):CompanionEditor.right(getContext())
+                    ? channel==0?CompanionEditor.left(getContext(),null):CompanionEditor.rightLine(getContext())
                     : channel==0?BLUE:MUTED;
             paint.setColor(accent);
             paint.setStrokeWidth(dp(2));
-            paint.setPathEffect(channel==0?null:LabStyle.dash(getContext()));
+            // Only a target is dashed. Both ears are solid.
+            paint.setPathEffect(channel==0 || stage==ResponseTraces.Stage.MATCH?null:LabStyle.dash(getContext()));
             Path line=new Path();
             boolean started=false;
             float[] values=traces.lines[channel];

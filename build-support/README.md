@@ -1,6 +1,6 @@
 # Rebuild the Android release
 
-This release updates YYEQ 5K to 0.19.0 (build 93), YYEQ PhoneEQ to 0.5.0 (build 26) and YYEQ App Manager to 1.7.0 (build 34). Use Android SDK Platform 36, Build Tools 36.0.0, JDK 21, Python 3, Node 26.12.0, npm 12.2.1 and esbuild 0.28.2.
+This release updates YYEQ 5K to 0.19.1 (build 94) and YYEQ PhoneEQ to 0.5.1 (build 27). YYEQ App Manager stays at 1.7.0 (build 34). Use Android SDK Platform 36, Build Tools 36.0.0, JDK 21, Python 3, Node 26.12.0, npm 12.2.1 and esbuild 0.28.2.
 
 From this repository's root, stage the pinned offline EQ engine and install esbuild.
 
@@ -30,5 +30,13 @@ gradle -p android-playback :app:testDebugUnitTest :app:assembleRelease
 ```
 
 The unsigned Phone EQ APK is written to `android-playback/app/build/outputs/apk/release/app-release-unsigned.apk`. [Phone EQ source and setup](../android-playback/)
+
+After changing a PhoneEQ library or Gradle plugin, read what changed, then refresh the locked checksums:
+
+```sh
+gradle -p android-playback --write-verification-metadata sha256 :app:testDebugUnitTest :app:assembleRelease
+```
+
+After publishing, scan the three APKs on [VirusTotal](https://www.virustotal.com/) from their public download links, and link each result in the release notes. If a scanner flags one, find out why. Report a false alarm to that scanner's maker, and do not change the app only to avoid being flagged. Also confirm that [Verify release](../VERIFY.md) passed.
 
 Pass `--phone-eq /path/to/signed-phone-eq.apk` when generating a catalog to include a Phone EQ APK that uses the same signer as App Manager. Older Manager builds skip this optional entry and continue to check for Companion and Manager updates.

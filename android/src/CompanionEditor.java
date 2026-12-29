@@ -179,7 +179,7 @@ final class CompanionEditor {
         parent.addView(labels);
         if(match){
             labels.addView(curveKey(c,"Left",left(c,null),false),part());
-            labels.addView(curveKey(c,"Right",right(c),true),part());
+            labels.addView(curveKey(c,"Right",rightLine(c),false),part());
         }else{
             labels.addView(curveKey(c,stage==ResponseTraces.Stage.PAIR || sources.stereo()?"L/R average"
                     :sources.measured()?"Estimated":"Filter effect",BLUE,false),part());
@@ -370,6 +370,8 @@ final class CompanionEditor {
         return MONO ? INK : AppearanceActivity.light(c) ? 0xffa42f4c : 0xfff56d78;
     }
     static int right(Context c) {return MONO ? INK : AppearanceActivity.light(c) ? 0xff145f9d : 0xff8db4f0;}
+    /** The right ear on a graph. Mono uses gray, because both ears are solid lines and dashes mean a target. */
+    static int rightLine(Context c) {return !MONO ? right(c) : AppearanceActivity.light(c) ? 0xff6b6b6b : 0xff8c8c8c;}
     static boolean visibleEar(SharedPreferences prefs,int ear){
         int view=prefs.getInt("matchColumnView",1);
         return view==1 || (view==0?0:1)==ear;

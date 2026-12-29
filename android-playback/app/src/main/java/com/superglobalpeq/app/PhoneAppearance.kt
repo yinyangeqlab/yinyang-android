@@ -7,7 +7,7 @@ import kotlin.math.roundToInt
 
 /**
  * The colors shared by the three YYEQ apps. [line] frames panels and [control] frames buttons. [main] fills the selected
- * section and the one main action. The left ear is solid and the right ear dashed, so color never tells them apart alone.
+ * section and the one main action. The left ear is red and the right ear blue. Mono draws the right ear in gray.
  */
 internal data class PhoneAppearance(
     val background: Int, val panel: Int, val raised: Int, val active: Int,
@@ -101,7 +101,7 @@ internal data class PhoneAppearance(
 
         private fun mono(ground: Int, ink: Int, active: Int, line: Int, grid: Int, muted: Int, hint: Int, light: Boolean) =
             PhoneAppearance(rgb(ground), rgb(ground), rgb(ground), rgb(active), rgb(line), rgb(ink), rgb(grid),
-                rgb(ink), rgb(muted), rgb(hint), rgb(ink), rgb(ground), rgb(ink), rgb(ink), rgb(ink), rgb(ink),
+                rgb(ink), rgb(muted), rgb(hint), rgb(ink), rgb(ground), rgb(ink), rgb(line), rgb(ink), rgb(ink),
                 light, mono = true)
     }
 }

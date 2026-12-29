@@ -3,7 +3,6 @@ package com.superglobalpeq.app
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
 import android.util.TypedValue
@@ -18,7 +17,7 @@ import kotlin.math.ceil
 import kotlin.math.log10
 import kotlin.math.max
 
-/** The change PhoneEQ makes to each ear, preamp included. Left is a solid red line and right a dashed blue one, both in the text color in Mono. */
+/** The change PhoneEQ makes to each ear, preamp included. Both ears are solid lines. Left is red and right is blue. Mono draws right in gray. */
 @SuppressLint("ViewConstructor")
 internal class EqCurveView(context: Context, private val colors: PhoneAppearance) : View(context) {
     private var curves: FrequencyResponseCurves? = null
@@ -42,7 +41,7 @@ internal class EqCurveView(context: Context, private val colors: PhoneAppearance
     }
     private val both = stroke(colors.ink)
     private val left = stroke(colors.left)
-    private val right = stroke(colors.right).apply { pathEffect = DashPathEffect(floatArrayOf(px(7f), px(5f)), 0f) }
+    private val right = stroke(colors.right)
     private val path = Path()
 
     fun show(preset: EqPreset) {

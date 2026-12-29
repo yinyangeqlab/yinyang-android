@@ -1278,8 +1278,8 @@ class PlaybackActivity : Activity() {
     }
 
     private fun earKey() = SpannableStringBuilder()
-        .append("Left, solid line", ForegroundColorSpan(appearance.left), 0).append(" · ")
-        .append("Right, dashed line", ForegroundColorSpan(appearance.right), 0).append(" · dB change")
+        .append("Left, " + (if (!appearance.mono) "red" else if (appearance.light) "black" else "white"), ForegroundColorSpan(appearance.left), 0).append(" · ")
+        .append("Right, " + (if (appearance.mono) "gray" else "blue"), ForegroundColorSpan(appearance.right), 0).append(" · dB change")
 
     private fun showFacts(preset: EqPreset, mode: PresetPlaybackMode) {
         facts.removeAllViews()

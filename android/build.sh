@@ -60,7 +60,7 @@ if [[ "${APK_PRESET_PREVIEW:-0}" == 1 ]]; then
         "$root/AndroidManifest.xml" > "$manifest"
 fi
 "$tools/aapt2" link "$scratch/brand.zip" "${preview_resources[@]}" -A "$scratch/assets" -I "$platform" --manifest "$manifest" \
-    --java "$scratch/gen" --rename-manifest-package "${APK_PACKAGE:-com.yinyangeq.companion.preview}" --debug-mode --version-code 93 --version-name 0.19.0 -o "$scratch/base.apk"
+    --java "$scratch/gen" --rename-manifest-package "${APK_PACKAGE:-com.yinyangeq.companion.preview}" --debug-mode --version-code 94 --version-name 0.19.1 -o "$scratch/base.apk"
 javac --release 8 -Xlint:-options -classpath "$platform" -d "$scratch/classes" "$root"/src/*.java "$root"/plus/src/*.java "$scratch/gen/com/yinyangeq/qudelixprobe/R.java"
 jar --create --file "$scratch/probe.jar" -C "$scratch/classes" .
 "$tools/d8" --lib "$platform" --min-api 26 --output "$scratch/dex" "$scratch/probe.jar"

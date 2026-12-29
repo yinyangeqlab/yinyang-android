@@ -67,7 +67,6 @@ final class ResponseView extends View {
             paint.setColor(CompanionPresetPicker.comparisonColor(getContext(),c));
             paint.setAlpha(c == channel ? 255 : 160);
             paint.setStrokeWidth(c == channel ? 2.6f : 1.4f);
-            paint.setPathEffect(c == 1 ? new DashPathEffect(LabStyle.DASH, 0) : null);
             Path p = new Path();
             for (int i = 0; i < 160; i++) {
                 float x = left + (right - left) * i / 159,
@@ -80,7 +79,6 @@ final class ResponseView extends View {
             canvas.drawPath(p, paint);
         }
         paint.setAlpha(255);
-        paint.setPathEffect(null);
         canvas.restore();
     }
 }

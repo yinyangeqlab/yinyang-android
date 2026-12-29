@@ -177,7 +177,7 @@ final class LabStyle {
         return row;
     }
 
-    /** Dash lengths for the second curve, so two curves never differ by color alone. */
+    /** Dash lengths for a target line. */
     static final float[] DASH = {7, 4};
     /** A legend entry drawn with the same line as its curve. */
     static TextView curveKey(Context c, String name, int color, boolean dashed) {
