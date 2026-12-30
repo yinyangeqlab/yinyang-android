@@ -6,11 +6,16 @@ val licenseAssets = tasks.register<Sync>("bundlePhoneEqLicenses") {
     into(layout.buildDirectory.dir("generated/phone-eq-licenses/licenses"))
 }
 val reportClient = tasks.register<Sync>("bundleReportClient") {
-    // Shared with YYEQ5K: bug reports, the website target catalog, fitter updates and file exports.
-    from(listOf("ReportClient", "TargetCatalog", "OfflineFitter", "FitExports", "LibraryGrant", "AccountLibraryClient").map {
+    // Shared with YYEQ5K: bug reports, the website target catalog, fitter updates, file exports, the theme page and its artwork.
+    from(listOf("ReportClient", "TargetCatalog", "OfflineFitter", "FitExports", "LibraryGrant", "AccountLibraryClient", "ThemePage", "ScenicSurface").map {
         rootProject.file("../android/src/$it.java")
     })
     into(layout.buildDirectory.dir("generated/report-client/com/yinyangeq/qudelixprobe"))
+}
+// The Rain and Forest artwork, from the one copy in YYEQ5K.
+val themeArt = tasks.register<Sync>("bundleThemeArt") {
+    from(rootProject.file("../android/brand/drawable-nodpi")) { include("theme_*.webp") }
+    into(layout.buildDirectory.dir("generated/theme-art/drawable-nodpi"))
 }
 // Packages the same Auto EQ page, offline fitter, headphone catalog and LGPL engine source as YYEQ5K.
 val autoEqAssets = layout.buildDirectory.dir("generated/auto-eq")
@@ -35,8 +40,8 @@ android {
         applicationId = "com.yinyangeq.android.playback"
         minSdk = 33
         targetSdk = 36
-        versionCode = 27
-        versionName = "0.5.1"
+        versionCode = 28
+        versionName = "0.6.0"
         buildConfigField("String", "ACCOUNT_SITE", "\"https://yinyangeq.com\"")
         buildConfigField("String", "COMPANION_PREVIEW_PACKAGES", "\"\"")
     }
@@ -60,9 +65,10 @@ android {
     }
     sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/phone-eq-licenses").get().asFile)
     sourceSets.getByName("main").assets.srcDir(autoEqAssets.get().asFile)
+    sourceSets.getByName("main").res.srcDir(layout.buildDirectory.dir("generated/theme-art").get().asFile)
     sourceSets.getByName("main").java.srcDir(layout.buildDirectory.dir("generated/report-client").get().asFile)
 }
-tasks.named("preBuild").configure { dependsOn(licenseAssets, reportClient, autoEqPage) }
+tasks.named("preBuild").configure { dependsOn(licenseAssets, reportClient, themeArt, autoEqPage) }
 dependencies {
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")

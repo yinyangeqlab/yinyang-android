@@ -75,7 +75,7 @@ class AutoEqActivity : Activity() {
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(appearance.background)
+            appearance.paint(this)
         }
         root.setOnApplyWindowInsetsListener { view, insets ->
             val area = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())

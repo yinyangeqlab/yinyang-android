@@ -3,6 +3,9 @@ package com.superglobalpeq.app
 import android.content.Context
 import android.content.SharedPreferences
 import android.content.res.Configuration
+import android.view.View
+import com.yinyangeq.qudelixprobe.ScenicSurface
+import com.yinyangeq.qudelixprobe.ThemePage
 import kotlin.math.roundToInt
 
 /**
@@ -15,7 +18,7 @@ internal data class PhoneAppearance(
     val ink: Int, val muted: Int, val hint: Int,
     val main: Int, val mainInk: Int, val left: Int, val right: Int,
     val accent: Int, val warning: Int,
-    val light: Boolean = false, val mono: Boolean = false
+    val light: Boolean = false, val mono: Boolean = false, val art: Int = 0
 ) {
     /** A text field has no words on its edge, so the edge itself has to be easy to see. */
     val field get() = mix(control, muted, .5f)
@@ -26,21 +29,26 @@ internal data class PhoneAppearance(
         else -> R.style.PhoneDark
     }
 
+    /** These colors on the theme page. Its response lines are the two ears, as on this app's graph. */
+    val look get() = ThemePage.Look(background, panel, line, control, grid, ink, muted, main, mainInk, accent,
+        intArrayOf(left, right), light, art,
+        art == R.drawable.theme_forest)
+
+    /** The plain background, or the theme's artwork behind the top of the screen. */
+    fun paint(screen: View) = if (art == 0) screen.setBackgroundColor(background)
+        else screen.background = ScenicSurface(screen.context, look)
+
     companion object {
-        const val BLUE = 0
-        const val SYSTEM = 5
-        const val DARK = 6
-        const val LIGHT = 7
+        const val RAIN = 0
+        const val SYSTEM = ThemePage.SYSTEM
+        const val DARK = ThemePage.DARK
+        const val LIGHT = ThemePage.LIGHT
 
-        /** The numbers are saved on phones and never change meaning. */
-        val choices = listOf(SYSTEM to "System", DARK to "Dark", LIGHT to "Light", 8 to "Mono", 9 to "Mono on White")
-        val moreChoices = listOf(BLUE to "Blue", 1 to "AMOLED Black", 2 to "Soft Light", 3 to "Green", 4 to "YinYangEQ")
+        fun name(index: Int): String = ThemePage.name(known(index))
+        fun known(index: Int) = if (ThemePage.known(index)) index else SYSTEM
 
-        fun name(index: Int) = (choices + moreChoices).first { it.first == known(index) }.second
-        fun known(index: Int) = if (index in 0..9) index else SYSTEM
-
-        /** A new install starts on System. A phone that was updated keeps Blue, the look it had before it chose a theme. */
-        fun firstChoice(newInstall: Boolean) = if (newInstall) SYSTEM else BLUE
+        /** A new install starts on System. A phone that was updated keeps Rain, the look it had before it chose a theme. */
+        fun firstChoice(newInstall: Boolean) = if (newInstall) SYSTEM else RAIN
 
         fun saved(preferences: SharedPreferences, context: Context): Int {
             if (!preferences.contains(KEY)) {
@@ -58,11 +66,13 @@ internal data class PhoneAppearance(
         }
 
         fun at(index: Int): PhoneAppearance = when (index) {
-            BLUE -> earlier(0x101827, 0x182f35, 0x536e7a, 0xeff5fa, 0xb6c8d4, 0x9fdfc5, 0xffb292, 0x243d50)
+            RAIN -> earlier(0x0e1628, 0x18243d, 0x46597e, 0xeff5fa, 0xb4c4dd, 0x6eaaff, 0xffb292, 0x263b61)
+                .copy(art = R.drawable.theme_rain)
             1 -> earlier(0x000000, 0x0c0c0c, 0x474747, 0xfafafa, 0xbdbdbd, 0xa9d6ff, 0xffb59d, 0x192c3c)
             2 -> earlier(0xf8fafc, 0xffffff, 0xa2aaba, 0x172139, 0x4b586e, 0x254fa3, 0x973b32, 0xdfebff, light = true)
             3 -> earlier(0x151b15, 0x23342b, 0x687657, 0xf8f3df, 0xc2cfad, 0xefd189, 0xf6b298, 0x374b37)
-            4 -> earlier(0x000000, 0x102329, 0x405859, 0xedf3f7, 0x97aabd, 0x58d8c9, 0xf4795a, 0x183438)
+                .copy(art = R.drawable.theme_forest)
+            4 -> earlier(0x000000, 0x06140a, 0x1c5a2e, 0xe8ffec, 0x8fcf9e, 0x00e640, 0xff8a70, 0x0b3517)
             LIGHT -> PhoneAppearance(background = rgb(0xf3f5f8), panel = rgb(0xfafbfc), raised = rgb(0xffffff),
                 active = rgb(0xffffff), line = rgb(0xd8dadf), control = rgb(0xbcc0c6), grid = rgb(0xd5dae2),
                 ink = rgb(0x131722), muted = rgb(0x4a5262), hint = rgb(0x667085),

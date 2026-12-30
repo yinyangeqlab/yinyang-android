@@ -1,7 +1,6 @@
 package com.yinyangeq.qudelixprobe;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.bluetooth.BluetoothDevice;
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
@@ -66,11 +65,7 @@ abstract class AppearanceActivity extends Activity {
         }
     }
 
-    static final int SOFT_LIGHT = 2, SYSTEM = 5, DARK = 6, LIGHT = 7, MONO_BLACK = 8, MONO_WHITE = 9;
-    /** The website's choices first, then the app's earlier themes. Saved numbers never change meaning. */
-    private static final int[] CHOICES = {SYSTEM, DARK, LIGHT, MONO_BLACK, MONO_WHITE}, OLDER = {0, 1, SOFT_LIGHT, 3, 4};
-    private static final String[] NAMES = {"Blue", "AMOLED Black", "Soft Light", "Green", "YinYangEQ",
-            "System", "Dark", "Light", "Mono", "Mono on White"};
+    static final int RAIN = 0, SOFT_LIGHT = 2, FOREST = 3, SYSTEM = 5, DARK = 6, LIGHT = 7, MONO_BLACK = 8, MONO_WHITE = 9;
     private int applied, chosen;
     private boolean openingTab;
     @SuppressWarnings("deprecation")
@@ -93,7 +88,7 @@ abstract class AppearanceActivity extends Activity {
         android.content.SharedPreferences store=c.getSharedPreferences("appearance",MODE_PRIVATE);
         if(!store.contains("theme"))store.edit().putInt("theme",startingTheme(c)).apply();
         int saved=store.getInt("theme",SYSTEM);
-        return saved>=0 && saved<NAMES.length?saved:SYSTEM;
+        return ThemePage.known(saved)?saved:SYSTEM;
     }
     /** Only a new install starts on System. An update keeps the look the app had, which was AMOLED Black. */
     private static int startingTheme(Context c) {
@@ -110,13 +105,14 @@ abstract class AppearanceActivity extends Activity {
         return night==android.content.res.Configuration.UI_MODE_NIGHT_NO?LIGHT:DARK;
     }
     /** An open screen keeps the palette it was drawn with, also after Android changes between day and night. */
-    static boolean light(Context c) { int theme=c instanceof AppearanceActivity?((AppearanceActivity)c).applied:theme(c); return theme==LIGHT || theme==MONO_WHITE || theme==SOFT_LIGHT; }
-    static boolean hasScenery(int theme) { return theme == 0 || theme == 3; }
+    static boolean light(Context c) { int theme=c instanceof AppearanceActivity?((AppearanceActivity)c).applied:theme(c); return lightTheme(theme); }
+    static boolean lightTheme(int theme) { return theme==LIGHT || theme==MONO_WHITE || theme==SOFT_LIGHT; }
+    static int artwork(int theme) { return theme == RAIN ? R.drawable.theme_rain : theme == FOREST ? R.drawable.theme_forest : 0; }
+    static boolean hasScenery(int theme) { return artwork(theme) != 0; }
 
     @Override public void setContentView(View root) {
         if (hasScenery(applied)) {
-            int artwork = applied == 0 ? R.drawable.theme_rain : R.drawable.theme_forest;
-            root.setBackground(new ScenicSurface(this, artwork));
+            root.setBackground(new ScenicSurface(this, LabStyle.look(applied)));
         }
         super.setContentView(root);
     }
@@ -221,23 +217,29 @@ abstract class AppearanceActivity extends Activity {
         super.onPause();
     }
 
-    void chooseTheme() { chooseTheme("Theme",CHOICES,"More Themes"); }
-    private void chooseTheme(String title,int[] ids,String more) {
-        int chosen=chosenTheme(this), current=-1;
-        String[] labels=new String[ids.length];
-        for(int i=0;i<ids.length;i++){
-            labels[i]=NAMES[ids[i]];
-            if(ids[i]==chosen)current=i;
-        }
-        AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle(title).setSingleChoiceItems(labels,current,(d,i)->{
-            d.dismiss();
-            if(ids[i]!=chosen){
-                getSharedPreferences("appearance",MODE_PRIVATE).edit().putInt("theme",ids[i]).apply();
-                recreate();
-            }
-        }).setNegativeButton("Close",null);
-        if(more!=null)dialog.setNeutralButton(more,(d,w)->chooseTheme(more,OLDER,null));
-        dialog.show();
+    void chooseTheme() { chooseTheme(chosenTheme(this)); }
+    private void chooseTheme(int shown) {
+        if(themePage!=null && themePage.isShowing())return;
+        themePage=new ThemePage(this,chosenTheme(this),shown,LabStyle::look,stages(this),id->{
+            getSharedPreferences("appearance",MODE_PRIVATE).edit().putInt("theme",id).apply();
+            recreate();
+        });
+        themePage.show();
+    }
+    private ThemePage themePage;
+    private static final String THEME_PAGE="themePage";
+    /** Turning the phone keeps the theme page open on the theme being looked at. */
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        if(themePage!=null && themePage.isShowing())state.putInt(THEME_PAGE,themePage.shown());
+    }
+    @Override protected void onPostCreate(Bundle state) {
+        super.onPostCreate(state);
+        if(state!=null && state.containsKey(THEME_PAGE))chooseTheme(state.getInt(THEME_PAGE));
+    }
+    @Override protected void onDestroy() {
+        if(themePage!=null)themePage.dismiss();
+        super.onDestroy();
     }
 
 }

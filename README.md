@@ -5,13 +5,13 @@ One companion supports the original Qudelix 5K and the Qudelix 5K Plus. Link one
 | Download | Android version | Release |
 | --- | --- | --- |
 | [YYEQ App Manager](https://github.com/yinyangeqlab/yinyang-android/releases/latest/download/YinYang-APK-Manager.apk) | 9 or later | v1.7.0 · Build 34 |
-| [YYEQ PhoneEQ](https://github.com/yinyangeqlab/yinyang-android/releases/latest/download/YinYang-Phone-EQ.apk) | 13 or later, with Shizuku | v0.5.1 · Build 27 |
+| [YYEQ PhoneEQ](https://github.com/yinyangeqlab/yinyang-android/releases/latest/download/YinYang-Phone-EQ.apk) | 13 or later, with Shizuku | v0.6.0 · Build 28 |
 
 [Android page and theme gallery](https://yinyangeq.com/android#install) · [Feature guide](FEATURES.md)
 
 ## Install or update
 
-In App Manager, choose **YYEQ 5K** (v0.19.1 · Build 94). Choose **Install** or **Install Update**, or **Update All** when two or more updates are waiting. Android may ask you to allow App Manager to install apps, and asks before the first install. It can skip that question for later updates. Follow any Play Protect prompts. If you use Shizuku, **Settings → Install with Shizuku** installs without Android’s question and usually without the Play Protect scan prompt. Play Protect still checks each app on your phone. This setting starts off. **Settings → Save APK Files** keeps verified installers in Downloads. **Open App** starts an installed app.
+In App Manager, choose **YYEQ 5K** (v0.20.0 · Build 95). Choose **Install** or **Install Update**, or **Update All** when two or more updates are waiting. Android may ask you to allow App Manager to install apps, and asks before the first install. It can skip that question for later updates. Follow any Play Protect prompts. If you use Shizuku, **Settings → Install with Shizuku** installs without Android’s question and usually without the Play Protect scan prompt. Play Protect still checks each app on your phone. This setting starts off. **Settings → Save APK Files** keeps verified installers in Downloads. **Open App** starts an installed app.
 
 App Manager checks each APK’s SHA-256 checksum, package ID, build number, and Yin Yang EQ Lab signature. These checks help protect you if someone uploads a tampered APK. We recommend updating only through App Manager, which also checks for its own updates. Direct downloads from GitHub skip App Manager’s checks. You can also [check that the apps match this source](VERIFY.md).
 

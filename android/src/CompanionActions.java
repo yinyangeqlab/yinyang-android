@@ -426,7 +426,7 @@ public final class CompanionActions {
         return contrast(fill, LabStyle.INK) >= contrast(fill, LabStyle.BG) ? LabStyle.INK : LabStyle.BG;
     }
 
-    private static float contrast(int a, int b) {
+    static float contrast(int a, int b) {
         float la = Color.luminance(a);
         float lb = Color.luminance(b);
         return (Math.max(la, lb) + 0.05f) / (Math.min(la, lb) + 0.05f);

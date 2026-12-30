@@ -9,20 +9,19 @@ class PhoneAppearanceTest {
     private fun hex(color: Int) = String.format("%06x", color and 0xffffff)
 
     @Test fun savedThemeNumbersKeepTheirMeaning() {
-        assertEquals(listOf("Blue", "AMOLED Black", "Soft Light", "Green", "YinYangEQ", "System", "Dark", "Light", "Mono",
+        assertEquals(listOf("Rain", "AMOLED Black", "Soft Light", "Forest", "Neo Green", "System", "Dark", "Light", "Mono",
             "Mono on White"), (0..9).map(PhoneAppearance::name))
-        assertEquals(listOf(5, 6, 7, 8, 9), PhoneAppearance.choices.map { it.first })
         for (unknown in listOf(-1, 10, 99)) assertEquals(PhoneAppearance.SYSTEM, PhoneAppearance.known(unknown))
         assertEquals("System", PhoneAppearance.name(99))
-        // Soft Light and Blue are what listeners have today.
+        // Soft Light and Rain are what listeners have today.
         assertEquals("f8fafc", hex(PhoneAppearance.at(2).background))
         assertEquals("254fa3", hex(PhoneAppearance.at(2).main))
-        assertEquals("101827", hex(PhoneAppearance.at(0).background))
+        assertEquals("0e1628", hex(PhoneAppearance.at(0).background))
     }
 
     @Test fun onlyANewInstallStartsOnSystem() {
         assertEquals(PhoneAppearance.SYSTEM, PhoneAppearance.firstChoice(newInstall = true))
-        assertEquals(PhoneAppearance.BLUE, PhoneAppearance.firstChoice(newInstall = false))
+        assertEquals(PhoneAppearance.RAIN, PhoneAppearance.firstChoice(newInstall = false))
     }
 
     @Test fun earsAreRedAndBlueAndGrayInMono() {

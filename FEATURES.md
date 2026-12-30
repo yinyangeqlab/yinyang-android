@@ -2,7 +2,7 @@
 
 ## Connect your DAC
 
-On Companion Home, choose a Qudelix 5K or 5K Plus to link it. The companion checks the model before opening device-specific controls. The selected device’s card shows **Open EQ** when connected and **Reconnect** when disconnected. Use **Switch device** to see the Bluetooth and USB choices. The Bluetooth list shows each paired Qudelix’s full address and connection status. In Home, use **Settings → Theme** to change the appearance. **System** follows Android’s light or dark setting. Dark, Light, Mono and Mono on White match the website, and **More Themes** holds the earlier looks. An update keeps the theme you had.
+On Companion Home, choose a Qudelix 5K or 5K Plus to link it. The companion checks the model before opening device-specific controls. The selected device’s card shows **Open EQ** when connected and **Reconnect** when disconnected. Use **Switch device** to see the Bluetooth and USB choices. The Bluetooth list shows each paired Qudelix’s full address and connection status. In Home, use **Settings → Theme** to change the appearance. **System** follows Android’s light or dark setting. Dark, Light, Mono and Mono on White match the website. Rain, Forest, Neo Green, AMOLED Black and Soft Light are the app’s own. Every theme has a preview. Tap one to see the whole page in it, then tap **Use** to keep it. An update keeps the theme you had.
 
 ## Edit and fit EQ
 

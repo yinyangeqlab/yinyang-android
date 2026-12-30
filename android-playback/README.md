@@ -28,7 +28,7 @@ On a selected preset, **Copy Filters** copies Equalizer APO text and **Export TX
 
 ## Themes and backups
 
-**Settings** holds the theme (System, Dark, Light, Mono and Mono on White, with the earlier color themes under **More Themes**), **Back Up Library** and **Restore Library**.
+**Settings** holds the theme (System, Dark, Light, Mono, Mono on White, Rain, Forest, Neo Green, AMOLED Black and Soft Light, each with a preview), **Back Up Library** and **Restore Library**.
 
 ## Build and license
 

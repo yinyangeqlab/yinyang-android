@@ -5,8 +5,8 @@ import android.graphics.*;
 import android.graphics.drawable.Drawable;
 import android.util.SparseArray;
 
-/** One scenic surface behind the existing controls. Reserve the lower half for the EQ. */
-final class ScenicSurface extends Drawable {
+/** One scenic surface behind the existing controls. Reserve the lower half for the EQ. YYEQ 5K and PhoneEQ share it. */
+public final class ScenicSurface extends Drawable {
     private static final SparseArray<Bitmap> images = new SparseArray<>();
     private final Bitmap image;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
@@ -17,23 +17,26 @@ final class ScenicSurface extends Drawable {
     private final Rect crop = new Rect();
     private Shader fade;
 
-    ScenicSurface(Context context, int resource) {
+    /** @param look a theme that has artwork */
+    public ScenicSurface(Context context, ThemePage.Look look) {
+        int resource = look.art;
         Bitmap bitmap = images.get(resource);
         if (bitmap == null) {
             bitmap = BitmapFactory.decodeResource(context.getResources(), resource);
             images.put(resource, bitmap);
         }
         image = bitmap;
-        base = LabStyle.BG;
+        base = look.background;
         // Light from the canopy passes behind the title. Preserve its contrast in that part of the image.
-        boolean canopy = resource == R.drawable.theme_forest;
+        boolean canopy = look.brightArt;
         topShade = canopy ? 0x87000000 : 0x55000000;
         titleShade = canopy ? 0x95000000 : 0x38000000;
         dp = context.getResources().getDisplayMetrics().density;
     }
 
     @Override protected void onBoundsChange(Rect bounds) {
-        float h = Math.min(bounds.height()*.46f, 220*dp);
+        // A whole pixel, so the picture leaves no faint line where it ends.
+        float h = Math.round(Math.min(bounds.height()*.46f, 220*dp));
         frame.set(bounds.left, bounds.top, bounds.right, bounds.top+h);
         if (frame.isEmpty()) return;
         float scale = Math.max(frame.width()/image.getWidth(),h/image.getHeight());

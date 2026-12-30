@@ -58,6 +58,7 @@ import com.superglobalpeq.app.dsp.PlaybackGain
 import com.superglobalpeq.app.model.EqPreset
 import com.superglobalpeq.app.model.PeqBand
 import com.yinyangeq.qudelixprobe.ReportClient
+import com.yinyangeq.qudelixprobe.ThemePage
 import rikka.shizuku.Shizuku
 import java.io.IOException
 import java.text.DateFormat
@@ -133,6 +134,7 @@ class PlaybackActivity : Activity() {
     private var bugDialog: AlertDialog? = null
     private var settingsDialog: AlertDialog? = null
     private var deletePresetDialog: AlertDialog? = null
+    private var themePage: ThemePage? = null
     private var themeIndex = PhoneAppearance.SYSTEM
     private var setup: Setup? = null
     private var selected: EqPreset? = null
@@ -208,6 +210,8 @@ class PlaybackActivity : Activity() {
         presetList.setSelectionFromTop(savedInstanceState?.getInt("listPosition") ?: 0,
             savedInstanceState?.getInt("listOffset") ?: 0)
         if (savedInstanceState?.getBoolean("bugReportOpen") == true) showBugReport()
+        // Turning the phone keeps the theme page open on the theme being looked at.
+        savedInstanceState?.getInt("themePage", -1)?.takeIf(ThemePage::known)?.let(::chooseTheme)
     }
 
     override fun onSaveInstanceState(out: Bundle) {
@@ -228,6 +232,7 @@ class PlaybackActivity : Activity() {
         out.putInt("listPosition", presetList.firstVisiblePosition)
         out.putInt("listOffset", presetList.getChildAt(0)?.top ?: 0)
         out.putBoolean("bugReportOpen", bugDialog?.isShowing == true)
+        themePage?.takeIf { it.isShowing }?.let { out.putInt("themePage", it.shown()) }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -235,6 +240,7 @@ class PlaybackActivity : Activity() {
         if (intent.action == Intent.ACTION_SEND) {
             settingsDialog?.dismiss()
             deletePresetDialog?.dismiss()
+            themePage?.dismiss()
         }
         receive(intent)
         refresh()
@@ -293,6 +299,7 @@ class PlaybackActivity : Activity() {
         settingsDialog?.dismiss()
         bugDialog?.dismiss()
         deletePresetDialog?.dismiss()
+        themePage?.dismiss()
         Shizuku.removeRequestPermissionResultListener(permissionListener)
         if (backRegistered) onBackInvokedDispatcher.unregisterOnBackInvokedCallback(back)
         reader.shutdown()
@@ -302,7 +309,7 @@ class PlaybackActivity : Activity() {
 
     private fun createContent() {
         val root = column().apply {
-            setBackgroundColor(appearance.background)
+            appearance.paint(this)
             isFocusableInTouchMode = true
         }
         val bars = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
@@ -975,19 +982,12 @@ class PlaybackActivity : Activity() {
             .setNegativeButton("Close", null).show().dressed().also { it.setOnDismissListener { settingsDialog = null } }
     }
 
-    private fun chooseTheme(title: String = "Theme", choices: List<Pair<Int, String>> = PhoneAppearance.choices) {
-        val dialog = AlertDialog.Builder(this).setTitle(title)
-            .setSingleChoiceItems(choices.map { it.second }.toTypedArray(), choices.indexOfFirst { it.first == themeIndex }) { dialog, index ->
-                dialog.dismiss()
-                val chosen = choices[index].first
-                if (chosen != themeIndex) {
-                    PhoneAppearance.save(getPreferences(MODE_PRIVATE), chosen)
-                    recreate()
-                }
-            }.setNegativeButton("Close", null)
-        if (choices === PhoneAppearance.choices)
-            dialog.setNeutralButton("More Themes") { _, _ -> chooseTheme("More Themes", PhoneAppearance.moreChoices) }
-        dialog.show().dressed()
+    private fun chooseTheme(shown: Int = themeIndex) {
+        if (themePage?.isShowing == true) return
+        themePage = ThemePage(this, themeIndex, shown, { PhoneAppearance.at(it).look }, arrayOf("EQ", "Flat")) {
+            PhoneAppearance.save(getPreferences(MODE_PRIVATE), it)
+            recreate()
+        }.apply { show() }
     }
 
     /** Gives a system dialog the app's surface and plain button labels. */

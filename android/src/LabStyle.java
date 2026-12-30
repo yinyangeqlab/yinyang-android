@@ -20,12 +20,11 @@ final class LabStyle {
     static int CONTROL, GRID, HINT;
     static boolean MONO;
     private static final int[][] PALETTES = {
-        {0xff101827,0xff182f35,0xff536e7a,0xffeff5fa,0xffb6c8d4,0xff9fdfc5,0xffffb292,0xff243d50},
+        {0xff0e1628,0xff18243d,0xff46597e,0xffeff5fa,0xffb4c4dd,0xff6eaaff,0xffffb292,0xff263b61},
         {0xff000000,0xff0c0c0c,0xff474747,0xfffafafa,0xffbdbdbd,0xffa9d6ff,0xffffb59d,0xff192c3c},
         {0xfff8fafc,0xffffffff,0xffa2aaba,0xff172139,0xff4b586e,0xff254fa3,0xff973b32,0xffdfebff},
         {0xff151b15,0xff23342b,0xff687657,0xfff8f3df,0xffc2cfad,0xffefd189,0xfff6b298,0xff374b37},
-        // Website shell, selected surface, typography and brand accents.
-        {0xff000000,0xff102329,0xff405859,0xffedf3f7,0xff97aabd,0xff58d8c9,0xfff4795a,0xff183438},
+        {0xff000000,0xff06140a,0xff1c5a2e,0xffe8ffec,0xff8fcf9e,0xff00e640,0xffff8a70,0xff0b3517},
         // System follows the phone and resolves to Dark or Light before this table is read.
         null,
         {0xff090b10,0xff17181d,0xff24262a,0xfff1f3f7,0xffa8afbd,0xff8db4f0,0xffff8a8a,0xff1f2125},
@@ -52,6 +51,13 @@ final class LabStyle {
         HINT=site?t[2]:MUTED;
         PILL=site?t[3]:BLUE;
         PILL_INK=site?t[4]:CompanionActions.readable(BLUE);
+    }
+    /** A theme's colors for its preview. The palette in use stays as it is. */
+    static ThemePage.Look look(int id) {
+        int[] p=PALETTES[id], t=id>=AppearanceActivity.DARK?SITE[id-AppearanceActivity.DARK]:null;
+        int readable=CompanionActions.contrast(p[5],p[3])>=CompanionActions.contrast(p[5],p[0])?p[3]:p[0];
+        return new ThemePage.Look(p[0],p[1],p[2],t!=null?t[0]:CompanionActions.mix(p[2],p[4],.44f),t!=null?t[1]:p[2],p[3],p[4],
+                t!=null?t[3]:p[5],t!=null?t[4]:readable,p[5],new int[]{p[5]},AppearanceActivity.lightTheme(id),AppearanceActivity.artwork(id),id==AppearanceActivity.FOREST);
     }
     static void toggle(Switch s) {
         Context c=s.getContext();
