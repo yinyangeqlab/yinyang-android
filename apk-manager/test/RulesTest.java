@@ -60,6 +60,12 @@ public final class RulesTest {
         same("Open Shizuku", Rules.shizukuAccept(Rules.Shell.STOPPED));
         for (Rules.Shell state : new Rules.Shell[]{Rules.Shell.READY, Rules.Shell.NOT_ALLOWED})
             same("Use Shizuku", Rules.shizukuAccept(state));
+        // Alerts are offered after a new app, never to someone who already chose
+        same(true, Rules.offersAlerts(true, false));
+        same(false, Rules.offersAlerts(true, true));
+        same(false, Rules.offersAlerts(false, false));
+        same(true, Rules.alertNote(true, false).startsWith("Android blocks"));
+        same(Rules.alertNote(false, false), Rules.alertNote(true, true));
         // List order
         same(true, Rules.place(true, false) < Rules.place(true, true));
         same(true, Rules.place(true, true) < Rules.place(false, false));

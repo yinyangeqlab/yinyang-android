@@ -30,6 +30,16 @@ public final class Checks extends JobService {
         schedule(context);
     }
 
+    /** A new app was installed, so the next moment on screen can ask about alerts. A rotation does not lose the question. */
+    static void offerSoon(Context context) {
+        context.getSharedPreferences("settings", MODE_PRIVATE).edit().putBoolean("alerts_offer", true).apply();
+    }
+
+    static boolean shouldOffer(Context context) {
+        SharedPreferences saved = context.getSharedPreferences("settings", MODE_PRIVATE);
+        return Rules.offersAlerts(saved.getBoolean("alerts_offer", false), saved.contains("alerts"));
+    }
+
     static boolean alertsEnabled(Context context) {
         if (!context.getSharedPreferences("settings", MODE_PRIVATE).getBoolean("alerts", false)) return false;
         Set<String> apps = selectedApps(context);

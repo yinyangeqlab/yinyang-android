@@ -99,6 +99,22 @@ final class Rules {
             + "check each app. You may need to start Shizuku again after your phone restarts.\n\n"
             + "Without it, updates still work, but Android may ask you first. You can change this in Settings.";
 
+    /** Asked after a new app, unless the listener already turned alerts on or off. */
+    static boolean offersAlerts(boolean addedApp, boolean chosen) {
+        return addedApp && !chosen;
+    }
+
+    static final String ALERTS_OFFER =
+        "App Manager can check for new builds about every hour and send a notification when one is ready for an app "
+            + "you installed.\n\n"
+            + "You can choose which apps to hear about, or turn this off, in Settings.";
+
+    /** The line under Update Alerts. */
+    static String alertNote(boolean on, boolean allowed) {
+        return on && !allowed ? "Android blocks notifications from App Manager. Allow them in your phone’s settings to get alerts."
+            : "Get a notification when a new build is ready.";
+    }
+
     /** The button that accepts says what opens next. */
     static String shizukuAccept(Shell state) {
         switch (state) {

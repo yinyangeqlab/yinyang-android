@@ -1,6 +1,6 @@
 # Rebuild the Android release
 
-This release updates YYEQ 5K to 0.20.0 (build 95) and YYEQ PhoneEQ to 0.6.0 (build 28). YYEQ App Manager stays at 1.7.0 (build 34). Use Android SDK Platform 36, Build Tools 36.0.0, JDK 21, Python 3, Node 26.12.0, npm 12.2.1 and esbuild 0.28.2.
+This release updates YYEQ App Manager to 1.8.0 (build 35). YYEQ 5K stays at 0.20.0 (build 95) and YYEQ PhoneEQ at 0.6.0 (build 28). Use Android SDK Platform 36, Build Tools 36.0.0, JDK 21, Python 3, Node 26.12.0, npm 12.2.1 and esbuild 0.28.2.
 
 From this repository's root, stage the pinned offline EQ engine and install esbuild.
 

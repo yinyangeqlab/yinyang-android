@@ -1,6 +1,6 @@
 """Check that the published Android apps contain only what this repository's source builds.
 
-    python3 build-support/verify_release.py android-20261229-0200
+    python3 build-support/verify_release.py android-20261229-0200-manager-180
 
 Clones the release tag, builds all three apps with a throwaway key, downloads the published apps and compares every
 file inside them. Only the signature may differ, because the Lab signing key is private. See VERIFY.md.

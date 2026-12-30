@@ -49,6 +49,9 @@ final class Installs {
     }
 
     /** The app being installed, or null. */
+    /** The app that is being installed was not on this phone before. */
+    static boolean added;
+
     static String current() {
         return label;
     }

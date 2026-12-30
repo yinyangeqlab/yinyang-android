@@ -19,19 +19,20 @@ TOOLS, PLATFORM = SDK / "build-tools/36.0.0", SDK / "platforms/android-36/androi
 MANAGER, FIVE_K, PHONE_EQ = "com.yinyangeq.android.manager", "com.yinyangeq.android.companion", "com.yinyangeq.android.playback"
 SHIZUKU = "moe.shizuku.privileged.api"  # Only an empty stand-in with this name is installed, never the real app.
 LABELS = {FIVE_K: "YYEQ 5K", PHONE_EQ: "YYEQ PhoneEQ", SHIZUKU: "Shizuku stand-in", MANAGER: "YYEQ App Manager"}
-SYSTEM_SCREENS = ("com.android.packageinstaller", "com.google.android.packageinstaller")
+SYSTEM_SCREENS = ("com.android.packageinstaller", "com.google.android.packageinstaller",
+    "com.android.permissioncontroller", "com.google.android.permissioncontroller")
 THEMES = {"dark": 6, "light": 7, "mono": 8, "mono-white": 9}
 DENSITY = 320  # Two pixels for each dp, so measurements stay simple.
 PAGE = 3400    # Tall enough, in dp, to draw the whole page without scrolling.
 
-FLOWS = ("install", "all", "shizuku")
+FLOWS = ("install", "all", "shizuku", "alerts")
 
 # What is installed, which builds the saved release offers, and which of them are already downloaded.
 STATES = {
     "updates": dict(installed={FIVE_K: 1, PHONE_EQ: 1}, offered={FIVE_K: 2, PHONE_EQ: 2, MANAGER: 99}, ready=[FIVE_K]),
-    "new": dict(installed={}, offered={FIVE_K: 2, PHONE_EQ: 2, MANAGER: 34}, ready=[]),
-    "current": dict(installed={FIVE_K: 2, PHONE_EQ: 2}, offered={FIVE_K: 2, PHONE_EQ: 2, MANAGER: 34}, ready=[]),
-    "problem": dict(installed={FIVE_K: "other-key", PHONE_EQ: 1}, offered={FIVE_K: 2, PHONE_EQ: 2, MANAGER: 34}, ready=[]),
+    "new": dict(installed={}, offered={FIVE_K: 2, PHONE_EQ: 2, MANAGER: 35}, ready=[]),
+    "current": dict(installed={FIVE_K: 2, PHONE_EQ: 2}, offered={FIVE_K: 2, PHONE_EQ: 2, MANAGER: 35}, ready=[]),
+    "problem": dict(installed={FIVE_K: "other-key", PHONE_EQ: 1}, offered={FIVE_K: 2, PHONE_EQ: 2, MANAGER: 35}, ready=[]),
     "no-release": dict(installed={FIVE_K: 1}, offered={}, ready=[]),
 }
 # name: state, width in dp, text size, theme
@@ -106,8 +107,8 @@ class Fixtures:
 
     def offer(self, package, code):
         apk = self.apps.get((package, code))
-        data = apk.read_bytes() if apk else self.manager.read_bytes() if code == 34 else b"not downloaded"
-        return dict(package=package, code=code, version="1.7.0" if code == 34 else f"0.{code}.0", bytes=len(data),
+        data = apk.read_bytes() if apk else self.manager.read_bytes() if code == 35 else b"not downloaded"
+        return dict(package=package, code=code, version="1.8.0" if code == 35 else f"0.{code}.0", bytes=len(data),
                     sha256=hashlib.sha256(data).hexdigest())
 
 
@@ -429,6 +430,59 @@ class Screens:
         self.e.shell("rm", "-f", f"{self.data}/shared_prefs/installs.xml")
         self.launch()
         self.expect("someone who updated App Manager is not asked", switch() is not None and not self.shows(question, 2))
+        self.no_crash()
+
+    def flow_alerts(self):
+        """The question after a new app, both answers, and what the page says when Android blocks notifications."""
+        question = "Get Update Alerts?"
+        row = lambda: next((n for n in self.wait(lambda s: any(self.names(n, "Update Alerts") for n in s), 6) if self.names(n, "Update Alerts")), None)
+        ask = ("pm", "revoke", "--user", self.e.user, MANAGER, "android.permission.POST_NOTIFICATIONS")
+        unset = ("pm", "clear-permission-flags", "--user", self.e.user, MANAGER, "android.permission.POST_NOTIFICATIONS", "user-set", "user-fixed")
+
+        def add(app, package):
+            self.tap_on_card(app, "Install")
+            self.wait(lambda s: any(n["package"] in SYSTEM_SCREENS and n["text"].lower() == "install" for n in s))
+            self.tap("Install")
+            self.wait(lambda s: self.version(package) == 2)
+            self.expect(f"{app} installs", self.version(package) == 2)
+
+        self.open("new")
+        self.e.shell(*ask)
+        self.e.shell(*unset)
+        self.start()
+        self.expect("nothing is asked before an install", not self.shows(question, 2))
+        add("YYEQ 5K", FIVE_K)
+        self.expect("a new app brings the question", self.shows(question, 5))
+        self.picture("flow-alerts-question")
+        self.e.shell("am", "force-stop", MANAGER)
+        self.launch()
+        self.expect("an unanswered question comes back", self.shows(question))
+        self.tap("Turn On")
+        self.expect("Android asks for permission", bool(self.wait(lambda s: any("permissioncontroller" in n["package"] for n in s), 6)))
+        self.picture("flow-alerts-permission")
+        refuse = next((n for n in self.wait(lambda s: s) if "permissioncontroller" in n["package"] and n["text"].lower().startswith("don")), None)
+        self.expect("Android offers to refuse", refuse is not None)
+        if refuse:
+            self.e.shell("input", "tap", int(refuse["left"] + refuse["right"]), int(refuse["top"] + refuse["bottom"]))
+        self.expect("the page says that Android blocks notifications", self.shows("Android blocks notifications", 6) and row()["on"])
+        self.picture("flow-alerts-blocked")
+        self.e.shell("pm", "grant", "--user", self.e.user, MANAGER, "android.permission.POST_NOTIFICATIONS")
+        self.launch()
+        self.expect("the note goes away once Android allows them", self.shows("Get a notification when a new build is ready.", 6) and row()["on"]
+            and self.shows("Every installed app", 2))
+        add("YYEQ PhoneEQ", PHONE_EQ)
+        self.expect("someone with alerts is not asked again", not self.shows(question, 2))
+        self.state = None  # Removes both apps and every saved choice.
+        self.open("new", 320, 2.0, "light")
+        add("YYEQ 5K", FIVE_K)
+        self.e.shell("wm", "size", "640x1640")
+        self.expect("both answers show with large text", self.shows(question, 6) and self.position("Turn On") is not None and self.position("No Thanks") is not None)
+        self.picture("flow-alerts-large-text")
+        self.tap("No Thanks")
+        self.e.shell("wm", "size", f"640x{PAGE * 2}")
+        self.expect("No Thanks leaves alerts off", row() is not None and not row()["on"])
+        add("YYEQ PhoneEQ", PHONE_EQ)
+        self.expect("it is not asked again", not self.shows(question, 2))
         self.no_crash()
 
     def no_crash(self):

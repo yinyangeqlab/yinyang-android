@@ -3,6 +3,7 @@ package com.yinyangeq.apkmanager;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.NotificationManager;
 import android.content.*;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageInstaller;
@@ -90,7 +91,7 @@ public final class MainActivity extends Activity {
             Rules.shellNeeds(Rules.Shell.NOT_ALLOWED)));
     };
     private final Shizuku.OnBinderReceivedListener shizukuStarted = () -> runOnUiThread(this::continueShizuku);
-    private AlertDialog shizukuOffer;
+    private AlertDialog question;
 
     private void readAppearance() {
         SharedPreferences saved = getSharedPreferences("appearance", MODE_PRIVATE);
@@ -383,7 +384,7 @@ public final class MainActivity extends Activity {
         group.addView(useShizuku);
     }
 
-    /** Asked once, on a new install. Closing the question any other way than with a button counts as no. */
+    /** Asked once, on a new install. */
     private void offerShizuku() {
         if (UpdateChannel.PRIVATE) return;
         try {
@@ -392,46 +393,58 @@ public final class MainActivity extends Activity {
         } catch (PackageManager.NameNotFoundException gone) {
             return;
         }
-        shizukuOffer = new AlertDialog.Builder(this, dialogTheme())
-            .setTitle("Install Updates with Shizuku?")
-            .setView(shizukuQuestion())
-            .setOnCancelListener(dialog -> setShizuku(false, null))
-            .create();
-        shizukuOffer.getWindow().setBackgroundDrawable(new InsetDrawable(box(panel, edge, 1, 16), dp(16)));
-        shizukuOffer.show();
+        ask("Install Updates with Shizuku?", Rules.SHIZUKU_OFFER, Rules.shizukuAccept(Installs.shizuku(this)),
+            this::acceptShizuku, () -> setShizuku(false, null));
     }
 
-    /** The text scrolls when it does not fit, so both answers stay in view. Neither one stands out. */
-    private View shizukuQuestion() {
-        ScrollView text = new ScrollView(this);
-        TextView reason = label(Rules.SHIZUKU_OFFER, 15, ink, false);
+    /** Asked once, after a new app is installed, unless the listener already chose something under Update Alerts. */
+    private void offerAlerts() {
+        if (UpdateChannel.PRIVATE || isDestroyed() || question != null && question.isShowing() || !Checks.shouldOffer(this)) return;
+        ask("Get Update Alerts?", Rules.ALERTS_OFFER, "Turn On", () -> saveAlerts(true, null), () -> saveAlerts(false, null));
+    }
+
+    /** One question with two equal answers. Closing it any other way counts as no. */
+    private void ask(String title, String text, String accept, Runnable yes, Runnable no) {
+        question = new AlertDialog.Builder(this, dialogTheme())
+            .setTitle(title)
+            .setView(answers(text, accept, yes, no))
+            .setOnCancelListener(dialog -> no.run())
+            .create();
+        question.getWindow().setBackgroundDrawable(new InsetDrawable(box(panel, edge, 1, 16), dp(16)));
+        question.show();
+    }
+
+    /** The text scrolls when it does not fit, so both answers stay in view. */
+    private View answers(String text, String accept, Runnable yes, Runnable no) {
+        ScrollView scroll = new ScrollView(this);
+        TextView reason = label(text, 15, ink, false);
         reason.setPadding(dp(24), dp(12), dp(24), dp(12));
-        text.addView(reason);
-        Button no = button("No Thanks", false, () -> {
-            shizukuOffer.dismiss();
-            setShizuku(false, null);
+        scroll.addView(reason);
+        Button refuse = button("No Thanks", false, () -> {
+            question.dismiss();
+            no.run();
         });
-        Button yes = button(Rules.shizukuAccept(Installs.shizuku(this)), false, () -> {
-            shizukuOffer.dismiss();
-            acceptShizuku();
+        Button agree = button(accept, false, () -> {
+            question.dismiss();
+            yes.run();
         });
-        LinearLayout answers = new LinearLayout(this);
-        answers.setPadding(dp(24), dp(8), dp(24), dp(20));
+        LinearLayout row = new LinearLayout(this);
+        row.setPadding(dp(24), dp(8), dp(24), dp(20));
         if (stacked) {
-            answers.setOrientation(LinearLayout.VERTICAL);
-            answers.addView(yes, below(0));
-            answers.addView(no, below(dp(8)));
+            row.setOrientation(LinearLayout.VERTICAL);
+            row.addView(agree, below(0));
+            row.addView(refuse, below(dp(8)));
         } else {
-            answers.addView(no, new LinearLayout.LayoutParams(0, -1, 1));
+            row.addView(refuse, new LinearLayout.LayoutParams(0, -1, 1));
             LinearLayout.LayoutParams end = new LinearLayout.LayoutParams(0, -1, 1);
             end.setMarginStart(dp(12));
-            answers.addView(yes, end);
+            row.addView(agree, end);
         }
-        LinearLayout question = new LinearLayout(this);
-        question.setOrientation(LinearLayout.VERTICAL);
-        question.addView(text, new LinearLayout.LayoutParams(-1, 0, 1));
-        question.addView(answers);
-        return question;
+        LinearLayout all = new LinearLayout(this);
+        all.setOrientation(LinearLayout.VERTICAL);
+        all.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        all.addView(row);
+        return all;
     }
 
     private void acceptShizuku() {
@@ -481,7 +494,6 @@ public final class MainActivity extends Activity {
 
     private void addAlertControls(LinearLayout group) {
         updateAlerts = settingSwitch();
-        updateAlerts.setText(titled("Update Alerts", "Get a notification when a new build is ready."));
         updateAlerts.setOnCheckedChangeListener((button, enabled) -> {
             if (showingAlertSettings) return;
             Set<String> selected = Checks.selectedApps(this);
@@ -499,6 +511,8 @@ public final class MainActivity extends Activity {
         boolean on = Checks.alertsEnabled(this);
         showingAlertSettings = true;
         updateAlerts.setChecked(on);
+        updateAlerts.setText(titled("Update Alerts", Rules.alertNote(on,
+            getSystemService(NotificationManager.class).areNotificationsEnabled())));
         showingAlertSettings = false;
         if (alertNote == null) return;
         Set<String> selected = Checks.selectedApps(this);
@@ -519,6 +533,11 @@ public final class MainActivity extends Activity {
         if (enabled && Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 9);
+    }
+
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        showAlertSetting();
     }
 
     private boolean installed(String id) {
@@ -573,6 +592,8 @@ public final class MainActivity extends Activity {
         super.onResume();
         resumed=true;
         continueShizuku();
+        showAlertSetting();
+        offerAlerts();
         Installs.show(this);
         if (Installs.current() != null) {
             showInstalling(Installs.current(), Installs.cancelable());
@@ -1081,6 +1102,7 @@ public final class MainActivity extends Activity {
     private void startInstall(Updates.App a, boolean shell) {
         long sequence = ++generation;
         Installs.begin(a.label);
+        Installs.added = a.installed == null;
         showInstalling(a.label, !shell);
         Updates.worker.execute(() -> {
             try {
@@ -1125,10 +1147,12 @@ public final class MainActivity extends Activity {
             ask(result.getParcelableExtra(Intent.EXTRA_INTENT));
             return;
         }
+        if (code == PackageInstaller.STATUS_SUCCESS && Installs.added) Checks.offerSoon(this);
         String failure = result.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
         if (failure == null && code == PackageInstaller.STATUS_FAILURE_ABORTED) failure = "ABORTED";
         finishInstall(Rules.installResult(result.getStringExtra(Installs.LABEL),
             code == PackageInstaller.STATUS_SUCCESS, failure), Rules.step(code == PackageInstaller.STATUS_SUCCESS, failure));
+        offerAlerts();
     }
 
     private void ask(Intent question) {
@@ -1150,7 +1174,7 @@ public final class MainActivity extends Activity {
         Shizuku.removeRequestPermissionResultListener(shizukuAnswer);
         Shizuku.removeBinderReceivedListener(shizukuStarted);
         // A rotation or a new theme shows the unanswered question again.
-        if (shizukuOffer != null) shizukuOffer.dismiss();
+        if (question != null) question.dismiss();
         super.onDestroy();
     }
 
