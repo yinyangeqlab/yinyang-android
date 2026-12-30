@@ -87,6 +87,28 @@ final class Rules {
         }
     }
 
+    /** A new listener is asked about Shizuku once. Someone who updated App Manager already has a way that works. */
+    static boolean offersShizuku(long installed, long updated, boolean answered) {
+        return installed == updated && !answered;
+    }
+
+    static final String SHIZUKU_OFFER =
+        "Shizuku is a free app that lets App Manager install updates without Android asking each time, "
+            + "and usually without the Play Protect scan prompt.\n\n"
+            + "It gives App Manager extra access, used only to install your apps. App Manager and Play Protect still "
+            + "check each app. You may need to start Shizuku again after your phone restarts.\n\n"
+            + "Without it, updates still work, but Android may ask you first. You can change this in Settings.";
+
+    /** The button that accepts says what opens next. */
+    static String shizukuAccept(Shell state) {
+        switch (state) {
+            case MISSING: return "Get Shizuku";
+            case OLD: return "Update Shizuku";
+            case STOPPED: return "Open Shizuku";
+            default: return "Use Shizuku";
+        }
+    }
+
     /** The line under Install with Shizuku. Null means that the setting is off. */
     static String shellNote(Shell state) {
         String kept = "Skips Android’s question and usually the Play Protect scan prompt. "

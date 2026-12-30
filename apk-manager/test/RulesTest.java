@@ -52,6 +52,14 @@ public final class RulesTest {
         same(true, Rules.shellNote(null).endsWith("Needs the Shizuku app."));
         same(true, Rules.shellNote(Rules.Shell.READY).endsWith("still checks each app."));
         same("Shizuku is not running. Open Shizuku and start it. Until then, Android installs your apps.", Rules.shellNote(Rules.Shell.STOPPED));
+        // Only a new listener is asked about Shizuku, and only once
+        same(true, Rules.offersShizuku(1000, 1000, false));
+        same(false, Rules.offersShizuku(1000, 1000, true));
+        same(false, Rules.offersShizuku(1000, 2000, false));
+        same("Get Shizuku", Rules.shizukuAccept(Rules.Shell.MISSING));
+        same("Open Shizuku", Rules.shizukuAccept(Rules.Shell.STOPPED));
+        for (Rules.Shell state : new Rules.Shell[]{Rules.Shell.READY, Rules.Shell.NOT_ALLOWED})
+            same("Use Shizuku", Rules.shizukuAccept(state));
         // List order
         same(true, Rules.place(true, false) < Rules.place(true, true));
         same(true, Rules.place(true, true) < Rules.place(false, false));

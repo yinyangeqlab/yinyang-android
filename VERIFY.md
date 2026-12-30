@@ -17,6 +17,16 @@ It downloads the release and its source, builds the three apps with a throwaway 
 - **The signature.** Only the Lab has the signing key. The check confirms that each published app has the Lab certificate, SHA-256 `4ab8a718107fa0f9b1f4d44c930e395f0113bd8df6c18a643b1547f79b357b07`.
 - **The signer named in App Manager.** App Manager installs only apps signed with that certificate, so a rebuild names its own key. The check confirms that the published App Manager names the Lab certificate.
 
+## Check an APK you downloaded yourself
+
+App Manager checks the files it downloads. It can't check an APK you download directly from GitHub, so check that one before you install it. With `apksigner` from the Android SDK build tools:
+
+```sh
+apksigner verify --print-certs YinYang-Phone-EQ.apk
+```
+
+The command must finish without an error, and the certificate SHA-256 digest it prints must be the Lab certificate shown above. If either is different, don't install the file.
+
 ## Code from other people
 
 - PhoneEQ and App Manager use the Shizuku 13.1.5 client. Its files, and every other library Gradle downloads to build PhoneEQ, must match a SHA-256 checksum in this repository or the build stops.

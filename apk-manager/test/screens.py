@@ -17,13 +17,14 @@ HERE = Path(__file__).resolve().parents[1]
 SDK = Path(os.environ.get("ANDROID_SDK_ROOT", "/opt/android-sdk"))
 TOOLS, PLATFORM = SDK / "build-tools/36.0.0", SDK / "platforms/android-36/android.jar"
 MANAGER, FIVE_K, PHONE_EQ = "com.yinyangeq.android.manager", "com.yinyangeq.android.companion", "com.yinyangeq.android.playback"
-LABELS = {FIVE_K: "YYEQ 5K", PHONE_EQ: "YYEQ PhoneEQ", MANAGER: "YYEQ App Manager"}
+SHIZUKU = "moe.shizuku.privileged.api"  # Only an empty stand-in with this name is installed, never the real app.
+LABELS = {FIVE_K: "YYEQ 5K", PHONE_EQ: "YYEQ PhoneEQ", SHIZUKU: "Shizuku stand-in", MANAGER: "YYEQ App Manager"}
 SYSTEM_SCREENS = ("com.android.packageinstaller", "com.google.android.packageinstaller")
 THEMES = {"dark": 6, "light": 7, "mono": 8, "mono-white": 9}
 DENSITY = 320  # Two pixels for each dp, so measurements stay simple.
-PAGE = 3200    # Tall enough, in dp, to draw the whole page without scrolling.
+PAGE = 3400    # Tall enough, in dp, to draw the whole page without scrolling.
 
-FLOWS = ("install", "all")
+FLOWS = ("install", "all", "shizuku")
 
 # What is installed, which builds the saved release offers, and which of them are already downloaded.
 STATES = {
@@ -82,8 +83,8 @@ class Fixtures:
         (work / "A.java").write_text("package t; public class A extends android.app.Activity {}")
         run("javac", "-d", work, "-cp", PLATFORM, "--release", "17", work / "A.java")
         run(TOOLS / "d8", "--min-api", "28", "--lib", PLATFORM, "--output", work, work / "t/A.class")
-        wanted = [(app, code, "lab") for app in (FIVE_K, PHONE_EQ) for code in (1, 2)] + [(FIVE_K, 1, "other-key")]
-        with ThreadPoolExecutor(5) as pool:
+        wanted = [(app, code, "lab") for app in (FIVE_K, PHONE_EQ) for code in (1, 2)] + [(FIVE_K, 1, "other-key"), (SHIZUKU, 1, "lab")]
+        with ThreadPoolExecutor(6) as pool:
             self.apps = dict(zip([(a, "other-key" if k != "lab" else c) for a, c, k in wanted], pool.map(lambda w: self.app(*w), wanted)))
 
     def app(self, package, code, key):
@@ -115,7 +116,7 @@ class Emulator:
         self.serial = f"emulator-{port}"
         home = Path(os.environ.get("ANDROID_EMULATOR_HOME_SDK", Path.home() / "Android/Sdk"))
         self.process = subprocess.Popen([home / "emulator/emulator", "-avd", avd, "-port", str(port), "-read-only", "-no-window",
-            "-no-audio", "-no-snapshot-save"], stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+            "-no-audio", "-no-snapshot-save", "-gpu", "host"], stdin=subprocess.DEVNULL, stdout=log, stderr=log,
             env={**os.environ, "ANDROID_SDK_ROOT": str(home), "ANDROID_HOME": str(home)})
 
     def adb(self, *args, check=True):
@@ -215,14 +216,23 @@ class Screens:
             for package in state["ready"]:
                 self.put((self.f.apps[package, state["offered"][package]], self.f.offer(package, state["offered"][package])["sha256"] + ".apk"), "files/apks")
 
-    def open(self, state, width=411, scale=1.0, theme="dark", height=PAGE):
+    def open(self, state, width=411, scale=1.0, theme="dark", height=PAGE, answered=True):
         self.prepare(state)
         self.text_file(f'<map><int name="theme" value="{THEMES[theme]}" /></map>', "appearance.xml", "shared_prefs")
+        self.e.shell("rm", "-f", f"{self.data}/shared_prefs/installs.xml")
+        if answered:
+            self.text_file('<map><boolean name="shizuku_answered" value="true" /></map>', "installs.xml", "shared_prefs")
         self.own()
         self.e.shell("wm", "density", DENSITY)
         self.e.shell("wm", "size", f"{width * 2}x{height * 2}")
         self.e.shell("settings", "put", "system", "font_scale", scale)
-        self.start()
+        if answered:
+            self.start()
+        else:
+            self.launch()
+
+    def launch(self):
+        self.e.shell("am", "start", "-W", "--user", self.e.user, "-f", "0x14000000", "-n", f"{MANAGER}/com.yinyangeq.apkmanager.MainActivity")
 
     def start(self):
         self.e.shell("am", "start", "-W", "--user", self.e.user, "-f", "0x14000000", "-n", f"{MANAGER}/com.yinyangeq.apkmanager.MainActivity")
@@ -371,6 +381,54 @@ class Screens:
         self.tap("Save")
         switch = next((n for n in self.wait(lambda s: any(self.names(n, "Update Alerts") and n["on"] for n in s), 4) if self.names(n, "Update Alerts")), None)
         self.expect("choosing an app turns alerts on for it", switch is not None and switch["on"] and self.shows("YYEQ 5K", 1) and not self.shows("Every installed app", 1))
+        self.no_crash()
+
+    def flow_shizuku(self):
+        """The question a new listener gets, both answers, and that it is asked once."""
+        question = "Install Updates with Shizuku?"
+        switch = lambda: next((n for n in self.wait(lambda s: any(self.names(n, "Install with Shizuku") for n in s), 6)
+            if self.names(n, "Install with Shizuku")), None)
+        for number, (width, scale, theme) in enumerate([(411, 1.0, "dark"), (320, 2.0, "light"), (411, 1.0, "mono"), (411, 1.0, "mono-white")]):
+            self.open("new", width, scale, theme, 820, answered=False)
+            self.expect(f"a new listener is asked, {theme}", self.shows(question) and self.position("No Thanks") is not None
+                and self.position("Get Shizuku") is not None)
+            small = [n["text"] for n in self.wait(lambda s: s) if n["kind"] == "Button" and n["bottom"] - n["top"] < 47.5]
+            self.expect(f"the answers are at least 48 dp tall, {theme}", not small, small)
+            self.picture(f"flow-shizuku-{theme}")
+        self.open("new", answered=False)
+        self.shows(question)
+        self.e.shell("am", "force-stop", MANAGER)
+        self.launch()
+        self.expect("an unanswered question comes back", self.shows(question))
+        self.tap("No Thanks")
+        self.expect("No Thanks leaves Shizuku off", switch() is not None and not switch()["on"])
+        self.e.shell("am", "force-stop", MANAGER)
+        self.start()
+        self.expect("it is not asked again", not self.shows(question, 2))
+        self.open("new", answered=False)
+        self.shows(question)
+        self.e.shell("input", "keyevent", "BACK")
+        self.expect("Back counts as no", switch() is not None and not switch()["on"])
+        self.open("new", answered=False)
+        self.tap("Get Shizuku")
+        time.sleep(1)
+        self.launch()
+        self.expect("yes without the Shizuku app says what is missing", self.shows("Shizuku is not installed. Until then, Android installs your apps.")
+            and switch()["on"])
+        self.picture("flow-shizuku-missing")
+        self.e.adb("install", self.f.apps[SHIZUKU, 1])
+        self.open("new", answered=False)
+        self.expect("an installed Shizuku that is not running is opened", self.shows(question) and self.position("Open Shizuku") is not None)
+        self.tap("Open Shizuku")
+        time.sleep(1)
+        self.expect("the Shizuku app is in front", SHIZUKU in self.e.shell("dumpsys activity activities | grep -m1 ResumedActivity"))
+        self.launch()
+        self.expect("App Manager then says that Shizuku is not running", self.shows("Shizuku is not running.") and switch()["on"])
+        self.e.shell("pm", "uninstall", SHIZUKU)
+        self.e.adb("install", "-r", self.f.manager)
+        self.e.shell("rm", "-f", f"{self.data}/shared_prefs/installs.xml")
+        self.launch()
+        self.expect("someone who updated App Manager is not asked", switch() is not None and not self.shows(question, 2))
         self.no_crash()
 
     def no_crash(self):

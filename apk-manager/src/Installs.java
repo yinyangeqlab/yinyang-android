@@ -11,8 +11,8 @@ import rikka.shizuku.Shizuku;
 /** Installs one verified APK, either through Android's installer service or through Shizuku. */
 final class Installs {
     static final String LABEL = "label";
-    private static final String SETTINGS = "installs", USE_SHIZUKU = "shizuku";
-    private static final String SHIZUKU = "moe.shizuku.privileged.api";
+    private static final String SETTINGS = "installs", USE_SHIZUKU = "shizuku", ANSWERED = "shizuku_answered", SETTING_UP = "shizuku_setup";
+    static final String SHIZUKU = "moe.shizuku.privileged.api";
     /** Shizuku needs this version to run a helper such as ShellInstall. */
     private static final int HELPER_VERSION = 10;
     private static final int CONNECT_MS = 20000;
@@ -74,7 +74,22 @@ final class Installs {
     }
 
     static void useShizuku(Context ctx, boolean on) {
-        ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).edit().putBoolean(USE_SHIZUKU, on).apply();
+        ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).edit().putBoolean(USE_SHIZUKU, on)
+            .putBoolean(ANSWERED, true).remove(SETTING_UP).apply();
+    }
+
+    static boolean answeredShizuku(Context ctx) {
+        return ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).getBoolean(ANSWERED, false);
+    }
+
+    /** True from choosing Shizuku until it runs and can be asked for access, even if Android closes App Manager meanwhile. */
+    static boolean settingUpShizuku(Context ctx) {
+        return ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).getBoolean(SETTING_UP, false);
+    }
+
+    static void setUpShizuku(Context ctx) {
+        useShizuku(ctx, true);
+        ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).edit().putBoolean(SETTING_UP, true).apply();
     }
 
     static Rules.Shell shizuku(Context ctx) {

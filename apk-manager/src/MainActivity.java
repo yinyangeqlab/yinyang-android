@@ -14,6 +14,7 @@ import android.graphics.ColorMatrix;
 import android.graphics.ColorMatrixColorFilter;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
@@ -88,6 +89,8 @@ public final class MainActivity extends Activity {
         if (request == ASK_SHIZUKU) runOnUiThread(() -> setShizuku(result == PackageManager.PERMISSION_GRANTED,
             Rules.shellNeeds(Rules.Shell.NOT_ALLOWED)));
     };
+    private final Shizuku.OnBinderReceivedListener shizukuStarted = () -> runOnUiThread(this::continueShizuku);
+    private AlertDialog shizukuOffer;
 
     private void readAppearance() {
         SharedPreferences saved = getSharedPreferences("appearance", MODE_PRIVATE);
@@ -179,6 +182,7 @@ public final class MainActivity extends Activity {
             pendingBatchExport=saved.getStringArrayList("export_batch");
         }
         Shizuku.addRequestPermissionResultListener(shizukuAnswer);
+        Shizuku.addBinderReceivedListener(shizukuStarted);
         readAppearance();
         getWindow().setStatusBarColor(ground);
         getWindow().setNavigationBarColor(ground);
@@ -271,11 +275,14 @@ public final class MainActivity extends Activity {
         addBuildLabel(page);
         if (!UpdateChannel.PRIVATE)
             page.addView(label(
-                "App Manager checks each APK’s checksum, app ID, build number and Yin Yang EQ Lab signature. "
-                    + "Files downloaded from GitHub skip these checks. Android asks before the first install and can skip "
-                    + "the question for later updates. Canceling keeps the installed app.",
+                "App Manager checks every APK it downloads: its checksum, app ID, build number and Yin Yang EQ Lab signature.\n\n"
+                    + "If you download an APK directly from GitHub instead, App Manager doesn’t check it. "
+                    + "You need to verify that it’s authentic yourself.\n\n"
+                    + "Android asks before the first install and can skip the question for later updates. "
+                    + "Canceling keeps the installed app.",
                 14, muted, false));
         Checks.schedule(this);
+        offerShizuku();
     }
 
     private void addBuildLabel(LinearLayout screen) {
@@ -374,6 +381,89 @@ public final class MainActivity extends Activity {
         });
         showShizuku();
         group.addView(useShizuku);
+    }
+
+    /** Asked once, on a new install. Closing the question any other way than with a button counts as no. */
+    private void offerShizuku() {
+        if (UpdateChannel.PRIVATE) return;
+        try {
+            PackageInfo app = getPackageManager().getPackageInfo(getPackageName(), 0);
+            if (!Rules.offersShizuku(app.firstInstallTime, app.lastUpdateTime, Installs.answeredShizuku(this))) return;
+        } catch (PackageManager.NameNotFoundException gone) {
+            return;
+        }
+        shizukuOffer = new AlertDialog.Builder(this, dialogTheme())
+            .setTitle("Install Updates with Shizuku?")
+            .setView(shizukuQuestion())
+            .setOnCancelListener(dialog -> setShizuku(false, null))
+            .create();
+        shizukuOffer.getWindow().setBackgroundDrawable(new InsetDrawable(box(panel, edge, 1, 16), dp(16)));
+        shizukuOffer.show();
+    }
+
+    /** The text scrolls when it does not fit, so both answers stay in view. Neither one stands out. */
+    private View shizukuQuestion() {
+        ScrollView text = new ScrollView(this);
+        TextView reason = label(Rules.SHIZUKU_OFFER, 15, ink, false);
+        reason.setPadding(dp(24), dp(12), dp(24), dp(12));
+        text.addView(reason);
+        Button no = button("No Thanks", false, () -> {
+            shizukuOffer.dismiss();
+            setShizuku(false, null);
+        });
+        Button yes = button(Rules.shizukuAccept(Installs.shizuku(this)), false, () -> {
+            shizukuOffer.dismiss();
+            acceptShizuku();
+        });
+        LinearLayout answers = new LinearLayout(this);
+        answers.setPadding(dp(24), dp(8), dp(24), dp(20));
+        if (stacked) {
+            answers.setOrientation(LinearLayout.VERTICAL);
+            answers.addView(yes, below(0));
+            answers.addView(no, below(dp(8)));
+        } else {
+            answers.addView(no, new LinearLayout.LayoutParams(0, -1, 1));
+            LinearLayout.LayoutParams end = new LinearLayout.LayoutParams(0, -1, 1);
+            end.setMarginStart(dp(12));
+            answers.addView(yes, end);
+        }
+        LinearLayout question = new LinearLayout(this);
+        question.setOrientation(LinearLayout.VERTICAL);
+        question.addView(text, new LinearLayout.LayoutParams(-1, 0, 1));
+        question.addView(answers);
+        return question;
+    }
+
+    private void acceptShizuku() {
+        Installs.setUpShizuku(this);
+        Rules.Shell state = Installs.shizuku(this);
+        if (state == Rules.Shell.READY || state == Rules.Shell.NOT_ALLOWED) {
+            continueShizuku();
+            return;
+        }
+        Intent open = state == Rules.Shell.STOPPED ? getPackageManager().getLaunchIntentForPackage(Installs.SHIZUKU) : null;
+        if (open == null) open = new Intent(Intent.ACTION_VIEW,
+            Uri.parse("https://play.google.com/store/apps/details?id=" + Installs.SHIZUKU));
+        try {
+            startActivity(open);
+        } catch (ActivityNotFoundException | SecurityException e) {
+            Toast.makeText(this, Rules.shellNeeds(state), Toast.LENGTH_LONG).show();
+        }
+        showShizuku();
+    }
+
+    /** Asks for access once Shizuku runs, after a listener chose it in the first question. */
+    private void continueShizuku() {
+        if (isDestroyed() || !resumed) return;
+        if (Installs.settingUpShizuku(this)) {
+            Rules.Shell state = Installs.shizuku(this);
+            if (state == Rules.Shell.READY) Installs.useShizuku(this, true);
+            else if (state == Rules.Shell.NOT_ALLOWED) {
+                Installs.useShizuku(this, true);
+                Shizuku.requestPermission(ASK_SHIZUKU);
+            }
+        }
+        showShizuku();
     }
 
     private void showShizuku() {
@@ -482,7 +572,7 @@ public final class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         resumed=true;
-        showShizuku();
+        continueShizuku();
         Installs.show(this);
         if (Installs.current() != null) {
             showInstalling(Installs.current(), Installs.cancelable());
@@ -1058,6 +1148,9 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         Shizuku.removeRequestPermissionResultListener(shizukuAnswer);
+        Shizuku.removeBinderReceivedListener(shizukuStarted);
+        // A rotation or a new theme shows the unanswered question again.
+        if (shizukuOffer != null) shizukuOffer.dismiss();
         super.onDestroy();
     }
 
