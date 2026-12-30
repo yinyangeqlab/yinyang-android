@@ -52,14 +52,22 @@ public final class RulesTest {
         same(true, Rules.shellNote(null).endsWith("Needs the Shizuku app."));
         same(true, Rules.shellNote(Rules.Shell.READY).endsWith("still checks each app."));
         same("Shizuku is not running. Open Shizuku and start it. Until then, Android installs your apps.", Rules.shellNote(Rules.Shell.STOPPED));
-        // Only a new listener is asked about Shizuku, and only once
-        same(true, Rules.offersShizuku(1000, 1000, false));
-        same(false, Rules.offersShizuku(1000, 1000, true));
-        same(false, Rules.offersShizuku(1000, 2000, false));
-        same("Get Shizuku", Rules.shizukuAccept(Rules.Shell.MISSING));
-        same("Open Shizuku", Rules.shizukuAccept(Rules.Shell.STOPPED));
-        for (Rules.Shell state : new Rules.Shell[]{Rules.Shell.READY, Rules.Shell.NOT_ALLOWED})
-            same("Use Shizuku", Rules.shizukuAccept(state));
+        // Without Shizuku a new listener gets one explanation. With it, only Shizuku's own question.
+        same(Rules.ShizukuStep.EXPLAIN, Rules.shizukuStep(true, false, false, Rules.Shell.MISSING));
+        same(Rules.ShizukuStep.ASK_ACCESS, Rules.shizukuStep(true, false, false, Rules.Shell.NOT_ALLOWED));
+        same(Rules.ShizukuStep.USE, Rules.shizukuStep(true, false, false, Rules.Shell.READY));
+        for (Rules.Shell state : new Rules.Shell[]{Rules.Shell.STOPPED, Rules.Shell.OLD})
+            same(Rules.ShizukuStep.NOTHING, Rules.shizukuStep(true, false, false, state));
+        // Nothing appears again after an answer, or for someone who updated App Manager
+        for (Rules.Shell state : Rules.Shell.values()) {
+            same(Rules.ShizukuStep.NOTHING, Rules.shizukuStep(true, true, false, state));
+            same(Rules.ShizukuStep.NOTHING, Rules.shizukuStep(false, false, false, state));
+        }
+        // After Get Shizuku, access is asked for once it runs, also when App Manager was updated meanwhile
+        same(Rules.ShizukuStep.NOTHING, Rules.shizukuStep(true, true, true, Rules.Shell.MISSING));
+        same(Rules.ShizukuStep.NOTHING, Rules.shizukuStep(true, true, true, Rules.Shell.STOPPED));
+        same(Rules.ShizukuStep.ASK_ACCESS, Rules.shizukuStep(false, true, true, Rules.Shell.NOT_ALLOWED));
+        same(Rules.ShizukuStep.USE, Rules.shizukuStep(true, true, true, Rules.Shell.READY));
         // Alerts are offered after a new app, never to someone who already chose
         same(true, Rules.offersAlerts(true, false));
         same(false, Rules.offersAlerts(true, true));

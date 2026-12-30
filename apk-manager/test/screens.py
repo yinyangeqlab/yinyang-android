@@ -30,9 +30,9 @@ FLOWS = ("install", "all", "shizuku", "alerts")
 # What is installed, which builds the saved release offers, and which of them are already downloaded.
 STATES = {
     "updates": dict(installed={FIVE_K: 1, PHONE_EQ: 1}, offered={FIVE_K: 2, PHONE_EQ: 2, MANAGER: 99}, ready=[FIVE_K]),
-    "new": dict(installed={}, offered={FIVE_K: 2, PHONE_EQ: 2, MANAGER: 35}, ready=[]),
-    "current": dict(installed={FIVE_K: 2, PHONE_EQ: 2}, offered={FIVE_K: 2, PHONE_EQ: 2, MANAGER: 35}, ready=[]),
-    "problem": dict(installed={FIVE_K: "other-key", PHONE_EQ: 1}, offered={FIVE_K: 2, PHONE_EQ: 2, MANAGER: 35}, ready=[]),
+    "new": dict(installed={}, offered={FIVE_K: 2, PHONE_EQ: 2, MANAGER: 36}, ready=[]),
+    "current": dict(installed={FIVE_K: 2, PHONE_EQ: 2}, offered={FIVE_K: 2, PHONE_EQ: 2, MANAGER: 36}, ready=[]),
+    "problem": dict(installed={FIVE_K: "other-key", PHONE_EQ: 1}, offered={FIVE_K: 2, PHONE_EQ: 2, MANAGER: 36}, ready=[]),
     "no-release": dict(installed={FIVE_K: 1}, offered={}, ready=[]),
 }
 # name: state, width in dp, text size, theme
@@ -107,8 +107,8 @@ class Fixtures:
 
     def offer(self, package, code):
         apk = self.apps.get((package, code))
-        data = apk.read_bytes() if apk else self.manager.read_bytes() if code == 35 else b"not downloaded"
-        return dict(package=package, code=code, version="1.8.0" if code == 35 else f"0.{code}.0", bytes=len(data),
+        data = apk.read_bytes() if apk else self.manager.read_bytes() if code == 36 else b"not downloaded"
+        return dict(package=package, code=code, version="1.8.1" if code == 36 else f"0.{code}.0", bytes=len(data),
                     sha256=hashlib.sha256(data).hexdigest())
 
 
@@ -409,7 +409,10 @@ class Screens:
         self.open("new", answered=False)
         self.shows(question)
         self.e.shell("input", "keyevent", "BACK")
-        self.expect("Back counts as no", switch() is not None and not switch()["on"])
+        self.expect("Back closes it", switch() is not None and not switch()["on"] and not self.shows(question, 1))
+        self.e.shell("am", "force-stop", MANAGER)
+        self.launch()
+        self.expect("and without an answer it comes back", self.shows(question))
         self.open("new", answered=False)
         self.tap("Get Shizuku")
         time.sleep(1)
@@ -417,14 +420,18 @@ class Screens:
         self.expect("yes without the Shizuku app says what is missing", self.shows("Shizuku is not installed. Until then, Android installs your apps.")
             and switch()["on"])
         self.picture("flow-shizuku-missing")
-        self.e.adb("install", self.f.apps[SHIZUKU, 1])
+        self.e.shell("am", "force-stop", MANAGER)
+        self.start()
+        self.expect("it is not asked again after Get Shizuku", not self.shows(question, 2))
         self.open("new", answered=False)
-        self.expect("an installed Shizuku that is not running is opened", self.shows(question) and self.position("Open Shizuku") is not None)
-        self.tap("Open Shizuku")
-        time.sleep(1)
-        self.expect("the Shizuku app is in front", SHIZUKU in self.e.shell("dumpsys activity activities | grep -m1 ResumedActivity"))
+        self.shows(question)
+        self.e.shell("input", "keyevent", "HOME")
+        self.e.adb("install", self.f.apps[SHIZUKU, 1])
         self.launch()
-        self.expect("App Manager then says that Shizuku is not running", self.shows("Shizuku is not running.") and switch()["on"])
+        self.expect("the question closes once Shizuku is installed", switch() is not None and not self.shows(question, 1))
+        self.open("new", answered=False)
+        self.expect("someone who already has Shizuku never sees it", switch() is not None and not switch()["on"]
+            and not self.shows(question, 2))
         self.e.shell("pm", "uninstall", SHIZUKU)
         self.e.adb("install", "-r", self.f.manager)
         self.e.shell("rm", "-f", f"{self.data}/shared_prefs/installs.xml")

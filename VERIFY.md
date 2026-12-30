@@ -9,7 +9,7 @@ GitHub's computers build every new release again from its public source and comp
 To run the same check on Linux, install the tools listed in [build-support](build-support/README.md), then run:
 
 ```sh
-python3 build-support/verify_release.py android-20261229-0200-manager-180
+python3 build-support/verify_release.py android-20261229-0200-manager-181
 ```
 
 It downloads the release and its source, builds the three apps with a throwaway key, and lists any file that was added, removed or changed. Two things differ in every rebuild:

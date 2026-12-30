@@ -139,7 +139,7 @@ def build_apk(app, key, password, pin, output):
                              launcherLabel=application_label(PHONE_EQ_MANIFEST), minSdk=33))
             (work / "assets/release-feed.json").write_text(json.dumps(dict(public=True, endpoint=ENDPOINT, apps=pins)))
         if app_id == MANAGER:
-            code, version = "35", "1.8.0"
+            code, version = "36", "1.8.1"
         else:
             versions = re.search(r"--version-code (\d+) --version-name ([\d.]+)", (source / "build.sh").read_text())
             code, version = versions.groups()

@@ -4,7 +4,7 @@ One companion supports the original Qudelix 5K and the Qudelix 5K Plus. Link one
 
 | Download | Android version | Release |
 | --- | --- | --- |
-| [YYEQ App Manager](https://github.com/yinyangeqlab/yinyang-android/releases/latest/download/YinYang-APK-Manager.apk) | 9 or later | v1.8.0 · Build 35 |
+| [YYEQ App Manager](https://github.com/yinyangeqlab/yinyang-android/releases/latest/download/YinYang-APK-Manager.apk) | 9 or later | v1.8.1 · Build 36 |
 | [YYEQ PhoneEQ](https://github.com/yinyangeqlab/yinyang-android/releases/latest/download/YinYang-Phone-EQ.apk) | 13 or later, with Shizuku | v0.6.0 · Build 28 |
 
 [Android page and theme gallery](https://yinyangeq.com/android#install) · [Feature guide](FEATURES.md)

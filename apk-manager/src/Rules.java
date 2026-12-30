@@ -87,9 +87,20 @@ final class Rules {
         }
     }
 
-    /** A new listener is asked about Shizuku once. Someone who updated App Manager already has a way that works. */
-    static boolean offersShizuku(long installed, long updated, boolean answered) {
-        return installed == updated && !answered;
+    enum ShizukuStep { NOTHING, EXPLAIN, ASK_ACCESS, USE }
+
+    /**
+     * What a new listener sees about Shizuku, once. Someone who updated App Manager already has a way that works.
+     * {@code settingUp} is true after they chose to get Shizuku and until it can be asked for access.
+     */
+    static ShizukuStep shizukuStep(boolean newInstall, boolean answered, boolean settingUp, Shell state) {
+        if (!settingUp && (answered || !newInstall)) return ShizukuStep.NOTHING;
+        switch (state) {
+            case MISSING: return settingUp ? ShizukuStep.NOTHING : ShizukuStep.EXPLAIN;
+            case NOT_ALLOWED: return ShizukuStep.ASK_ACCESS;
+            case READY: return ShizukuStep.USE;
+            default: return ShizukuStep.NOTHING;
+        }
     }
 
     static final String SHIZUKU_OFFER =
@@ -113,16 +124,6 @@ final class Rules {
     static String alertNote(boolean on, boolean allowed) {
         return on && !allowed ? "Android blocks notifications from App Manager. Allow them in your phone’s settings to get alerts."
             : "Get a notification when a new build is ready.";
-    }
-
-    /** The button that accepts says what opens next. */
-    static String shizukuAccept(Shell state) {
-        switch (state) {
-            case MISSING: return "Get Shizuku";
-            case OLD: return "Update Shizuku";
-            case STOPPED: return "Open Shizuku";
-            default: return "Use Shizuku";
-        }
     }
 
     /** The line under Install with Shizuku. Null means that the setting is off. */

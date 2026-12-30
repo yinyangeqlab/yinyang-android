@@ -90,8 +90,8 @@ public final class MainActivity extends Activity {
         if (request == ASK_SHIZUKU) runOnUiThread(() -> setShizuku(result == PackageManager.PERMISSION_GRANTED,
             Rules.shellNeeds(Rules.Shell.NOT_ALLOWED)));
     };
-    private final Shizuku.OnBinderReceivedListener shizukuStarted = () -> runOnUiThread(this::continueShizuku);
-    private AlertDialog question;
+    private final Shizuku.OnBinderReceivedListener shizukuStarted = () -> runOnUiThread(this::askAboutShizuku);
+    private AlertDialog question, shizukuOffer;
 
     private void readAppearance() {
         SharedPreferences saved = getSharedPreferences("appearance", MODE_PRIVATE);
@@ -283,7 +283,6 @@ public final class MainActivity extends Activity {
                     + "Canceling keeps the installed app.",
                 14, muted, false));
         Checks.schedule(this);
-        offerShizuku();
     }
 
     private void addBuildLabel(LinearLayout screen) {
@@ -384,31 +383,55 @@ public final class MainActivity extends Activity {
         group.addView(useShizuku);
     }
 
-    /** Asked once, on a new install. */
-    private void offerShizuku() {
-        if (UpdateChannel.PRIVATE) return;
+    /**
+     * Without Shizuku, a new listener is told once what it does. With Shizuku, only its own question about access appears,
+     * as soon as it runs.
+     */
+    private void askAboutShizuku() {
+        if (isDestroyed() || !resumed) return;
+        Rules.Shell state = Installs.shizuku(this);
+        if (state != Rules.Shell.MISSING && shizukuOffer != null) shizukuOffer.dismiss();
+        switch (Rules.shizukuStep(newInstall(), Installs.answeredShizuku(this), Installs.settingUpShizuku(this), state)) {
+            case EXPLAIN:
+                // Closed without an answer, it comes back the next time App Manager opens.
+                if (shizukuOffer != null) break;
+                ask("Install Updates with Shizuku?", Rules.SHIZUKU_OFFER, "Get Shizuku", this::getShizuku, () -> setShizuku(false, null));
+                shizukuOffer = question;
+                break;
+            case ASK_ACCESS:
+                Installs.askedShizuku(this);
+                Shizuku.requestPermission(ASK_SHIZUKU);
+                break;
+            case USE:
+                Installs.useShizuku(this, true);
+                break;
+            default:
+        }
+        showShizuku();
+    }
+
+    private boolean newInstall() {
+        if (UpdateChannel.PRIVATE) return false;
         try {
             PackageInfo app = getPackageManager().getPackageInfo(getPackageName(), 0);
-            if (!Rules.offersShizuku(app.firstInstallTime, app.lastUpdateTime, Installs.answeredShizuku(this))) return;
+            return app.firstInstallTime == app.lastUpdateTime;
         } catch (PackageManager.NameNotFoundException gone) {
-            return;
+            return false;
         }
-        ask("Install Updates with Shizuku?", Rules.SHIZUKU_OFFER, Rules.shizukuAccept(Installs.shizuku(this)),
-            this::acceptShizuku, () -> setShizuku(false, null));
     }
 
     /** Asked once, after a new app is installed, unless the listener already chose something under Update Alerts. */
     private void offerAlerts() {
         if (UpdateChannel.PRIVATE || isDestroyed() || question != null && question.isShowing() || !Checks.shouldOffer(this)) return;
         ask("Get Update Alerts?", Rules.ALERTS_OFFER, "Turn On", () -> saveAlerts(true, null), () -> saveAlerts(false, null));
+        question.setOnCancelListener(dialog -> saveAlerts(false, null));
     }
 
-    /** One question with two equal answers. Closing it any other way counts as no. */
+    /** One question with two equal answers. */
     private void ask(String title, String text, String accept, Runnable yes, Runnable no) {
         question = new AlertDialog.Builder(this, dialogTheme())
             .setTitle(title)
             .setView(answers(text, accept, yes, no))
-            .setOnCancelListener(dialog -> no.run())
             .create();
         question.getWindow().setBackgroundDrawable(new InsetDrawable(box(panel, edge, 1, 16), dp(16)));
         question.show();
@@ -447,34 +470,13 @@ public final class MainActivity extends Activity {
         return all;
     }
 
-    private void acceptShizuku() {
+    private void getShizuku() {
         Installs.setUpShizuku(this);
-        Rules.Shell state = Installs.shizuku(this);
-        if (state == Rules.Shell.READY || state == Rules.Shell.NOT_ALLOWED) {
-            continueShizuku();
-            return;
-        }
-        Intent open = state == Rules.Shell.STOPPED ? getPackageManager().getLaunchIntentForPackage(Installs.SHIZUKU) : null;
-        if (open == null) open = new Intent(Intent.ACTION_VIEW,
-            Uri.parse("https://play.google.com/store/apps/details?id=" + Installs.SHIZUKU));
         try {
-            startActivity(open);
+            startActivity(new Intent(Intent.ACTION_VIEW,
+                Uri.parse("https://play.google.com/store/apps/details?id=" + Installs.SHIZUKU)));
         } catch (ActivityNotFoundException | SecurityException e) {
-            Toast.makeText(this, Rules.shellNeeds(state), Toast.LENGTH_LONG).show();
-        }
-        showShizuku();
-    }
-
-    /** Asks for access once Shizuku runs, after a listener chose it in the first question. */
-    private void continueShizuku() {
-        if (isDestroyed() || !resumed) return;
-        if (Installs.settingUpShizuku(this)) {
-            Rules.Shell state = Installs.shizuku(this);
-            if (state == Rules.Shell.READY) Installs.useShizuku(this, true);
-            else if (state == Rules.Shell.NOT_ALLOWED) {
-                Installs.useShizuku(this, true);
-                Shizuku.requestPermission(ASK_SHIZUKU);
-            }
+            Toast.makeText(this, Rules.shellNeeds(Rules.Shell.MISSING), Toast.LENGTH_LONG).show();
         }
         showShizuku();
     }
@@ -591,7 +593,7 @@ public final class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         resumed=true;
-        continueShizuku();
+        askAboutShizuku();
         showAlertSetting();
         offerAlerts();
         Installs.show(this);

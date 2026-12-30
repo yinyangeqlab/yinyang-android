@@ -90,6 +90,11 @@ final class Installs {
         return ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).getBoolean(SETTING_UP, false);
     }
 
+    /** Shizuku shows its own question once. Its answer turns the setting on or off. */
+    static void askedShizuku(Context ctx) {
+        ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).edit().putBoolean(ANSWERED, true).remove(SETTING_UP).apply();
+    }
+
     static void setUpShizuku(Context ctx) {
         useShizuku(ctx, true);
         ctx.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).edit().putBoolean(SETTING_UP, true).apply();
