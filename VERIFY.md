@@ -12,7 +12,7 @@ To run the same check on Linux, install the tools listed in [build-support](buil
 python3 build-support/verify_release.py android-20261229-0200-manager-181
 ```
 
-It downloads the release and its source, builds the three apps with a throwaway key, and lists any file that was added, removed or changed. Two things differ in every rebuild:
+The script clones the tag, downloads the published APKs and checks their SHA-256 hashes against the release catalog. It builds YYEQ 5K and App Manager with a temporary key and PhoneEQ as an unsigned release APK. It compares the files inside each APK and reports additions, removals and differences. Two details need separate checks.
 
 - **The signature.** Only the Lab has the signing key. The check confirms that each published app has the Lab certificate, SHA-256 `4ab8a718107fa0f9b1f4d44c930e395f0113bd8df6c18a643b1547f79b357b07`.
 - **The signer named in App Manager.** App Manager installs only apps signed with that certificate, so a rebuild names its own key. The check confirms that the published App Manager names the Lab certificate.
@@ -30,7 +30,7 @@ The command must finish without an error, and the certificate SHA-256 digest it 
 ## Code from other people
 
 - PhoneEQ and App Manager use the Shizuku 13.1.5 client. Its files, and every other library Gradle downloads to build PhoneEQ, must match a SHA-256 checksum in this repository or the build stops.
-- The EQ engine is WebAssembly compiled from AutoEq C code. The build uses a compiled copy that must match its [SHA-256 checksum](build-support/engine-sha256.json). This check does not compile it again. Its source, our changes and the build command are in `assets/source.tar.gz` inside YYEQ 5K.
+- The PEQdB fitter uses WebAssembly compiled from autoeq-c. The build uses a compiled copy that must match its [SHA-256 checksum](build-support/engine-sha256.json). This check does not compile it again. Its source, our changes and the build command are in `assets/source.tar.gz` inside YYEQ 5K.
 
 ## What the apps can do
 
@@ -40,13 +40,13 @@ The command must finish without an error, and the certificate SHA-256 digest it 
 | PhoneEQ | Internet, network state, media playback service, notifications, Shizuku |
 | App Manager | Internet, network state, install apps, update apps it installed, notifications, start after a reboot, Shizuku |
 
-None of them asks for your contacts, location, microphone or camera. They open only the files you choose.
+None requests contacts, location, microphone or camera access. The two EQ apps use Android’s file picker for imports and exports. App Manager downloads installers from GitHub.
 
 PhoneEQ has to read the sound other apps play to change it. It does this through Shizuku while you have it playing, and sends the result straight to your headphones or speaker. You can read that code in [AudioLoopbackUserService.kt](android-playback/app/src/main/java/com/superglobalpeq/app/service/AudioLoopbackUserService.kt).
 
 ## VirusTotal results
 
-Each release's notes link to its scans. No scanner flagged any of the three apps in release `android-20261228-0190` on December 28, 2026: [YYEQ 5K](https://www.virustotal.com/gui/file/0632601537256ace61ccf11bc250397852a2a9af3181f550e1c5a38b966c931c), [PhoneEQ](https://www.virustotal.com/gui/file/9354c5dceab18530a70db9353791d73584d6b32e440f1d90b934c2a1141a5801) and [App Manager](https://www.virustotal.com/gui/file/d3fa1ffc329988bef5ca28932cd3bb2dabb992de9c81ce6cf4f8f2e1c3a28b33). Results can change as scanners update.
+See the [latest release notes](https://github.com/yinyangeqlab/yinyang-android/releases/latest) for links to the current APK scans. The following example applies only to older files. No scanner flagged any of the three apps in release `android-20261228-0190` on December 28, 2026: [YYEQ 5K](https://www.virustotal.com/gui/file/0632601537256ace61ccf11bc250397852a2a9af3181f550e1c5a38b966c931c), [PhoneEQ](https://www.virustotal.com/gui/file/9354c5dceab18530a70db9353791d73584d6b32e440f1d90b934c2a1141a5801) and [App Manager](https://www.virustotal.com/gui/file/d3fa1ffc329988bef5ca28932cd3bb2dabb992de9c81ce6cf4f8f2e1c3a28b33). Results can change as scanners update.
 
 VirusTotal also adds labels that describe an app. They are not detections:
 
@@ -56,4 +56,4 @@ VirusTotal also adds labels that describe an app. They are not detections:
 
 ## What this does not prove
 
-A match shows that nothing was added to the apps that is missing from the source, apart from the compiled EQ engine described above. It does not show that the public code is safe or free of mistakes. Anyone can read the source, and you can report a problem in [Issues](https://github.com/yinyangeqlab/yinyang-android/issues).
+A match means the compared files agree with a rebuild of that tag using the pinned inputs, including the precompiled engine. The check does not compare whole signed APKs byte for byte. It does not show that the public code is safe or free of mistakes. Anyone can read the source, and you can report a problem in [Issues](https://github.com/yinyangeqlab/yinyang-android/issues).

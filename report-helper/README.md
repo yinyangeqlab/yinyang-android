@@ -1,18 +1,22 @@
-# YinYang EQ Helper preview
+# YinYang EQ Helper
+
+YYEQ 5K and PhoneEQ release builds submit optional reports to the [live reporting service](#live-reporting). App Manager does not use this service. [Report retention and deletion](#private-report-retention)
+
+## Local preview
 
 The preview accepts reports from the two Android apps on loopback, sends status updates to the original reporter, and gives maintainers a queue for issues that need manual review. The intake alone uses simulated fix results. The separate staging worker connects it to GitHub and Codex for synthetic reports.
 
 Run the local HTTP integration tests from the Android repository root.
 
 ```sh
-python -B -m unittest discover -s report-helper -v
+python3 -B -m unittest discover -s report-helper -v
 ```
 
-Start the local service with a private maintainer token and a database outside the checkout. The supplied reporting preview APKs use separate app IDs and route through ADB to the loopback service.
+Start the local service with a private maintainer token and a database outside the checkout. Testing on a phone requires separate debug APKs configured with the loopback reporting endpoint. ADB forwarding alone does not redirect the release apps.
 
 ```sh
-export YYEQ_REPORT_MAINTAINER_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
-python -B report-helper/service.py --db /tmp/yyeq-helper-preview.sqlite
+export YYEQ_REPORT_MAINTAINER_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+python3 -B report-helper/service.py --db /tmp/yyeq-helper-preview.sqlite
 ```
 
 In another shell:
@@ -21,7 +25,7 @@ In another shell:
 adb reverse tcp:8787 tcp:8787
 ```
 
-Use **Report a bug** in either preview. Phone EQ has a **Review report** button alongside its existing local copy action. The Companion entry is on Devices and in Debug Logs. Use **My reports** from the review screen to see updates and respond.
+In a reporting preview, open **Settings → Report a bug** on YYEQ 5K Home or **Settings → Report a Bug → Review Report** in PhoneEQ. **Copy Details** in PhoneEQ only copies a local summary. Use **My reports** from the review screen to see updates and respond.
 
 Maintainer routes accept the token as an Authorization bearer header. Queue a report with `POST /maintainer/issues/<id>/queue` and record a simulated result with `POST /maintainer/issues/<id>/attempts`. A candidate takes `{"job":"demo-1","state":"candidate","build":73}`. A failed attempt takes `{"job":"demo-1","state":"failed"}`. Reuse the job identifier when retrying delivery of the same result.
 
@@ -32,14 +36,14 @@ Use `GET /maintainer/review` for paused issues, `GET /maintainer/issues/<id>/han
 Run the intake on a separate loopback port and database, then forward the existing Android previews to that port. Keep the database, maintainer token, GitHub App key, and review outputs outside Git.
 
 ```sh
-python -B report-helper/service.py --db "$stage_dir/stage.sqlite" --port 8792
+python3 -B report-helper/service.py --db "$stage_dir/stage.sqlite" --port 8792
 adb reverse tcp:8787 tcp:8792
 ```
 
 Start the staging worker with the verified Issues-only key, a unique lowercase run name, and an isolated Android source directory.
 
 ```sh
-python -B report-helper/staging.py \
+python3 -B report-helper/staging.py \
   --db "$stage_dir/stage.sqlite" --name "$stage_name" \
   --app-id "$app_id" --key "$key_path" --checkout "$source_dir" \
   --output "$stage_dir/reviews"
@@ -60,7 +64,7 @@ The app explains what it sends before the user confirms. The Worker keeps diagno
 Use an authenticated `GET /maintainer/issues` to list the private queue and `GET /maintainer/issues/<id>/handoff` for the diagnostics. To open a public issue for a reviewed report or synchronize its templated updates, run the following with the Lab's owner-only credential files.
 
 ```sh
-python -B report-helper/live_publish.py <id> \
+python3 -B report-helper/live_publish.py <id> \
   --maintainer-token-file <private-token-file> --app-id <Lab-app-id> --key <private-App-key>
 ```
 
